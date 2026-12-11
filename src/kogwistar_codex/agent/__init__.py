@@ -5,9 +5,12 @@ from .governance_adapter import (
     DelegatedCredential,
     AuditRecord,
 )
+from .orchestration_evaluator import KogwistarOrchestrationEvaluator, OrchestrationEvaluationResult
 
 __all__ = [
     \"KogwistarAgentGovernanceAdapter\",
     \"DelegatedCredential\",
     \"AuditRecord\",
+    \"KogwistarOrchestrationEvaluator\",
+    \"OrchestrationEvaluationResult\",
 ]
