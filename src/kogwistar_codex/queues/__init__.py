@@ -1,3 +1,5 @@
 ﻿\"\"\"Queue adapters.\"\"\"
 
-__all__ = []
+from .queue_store import KogwistarQueueStore
+
+__all__ = [\"KogwistarQueueStore\"]
