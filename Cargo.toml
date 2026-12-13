@@ -1,0 +1,31 @@
+[package]
+name = "kogwistar-codex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Kogwistar-backed implementations of OpenAI Codex storage traits"
+
+[dependencies]
+base64 = "0.22"
+codex-agent-graph-store = { path = "vendor/openai-codex/codex-rs/agent-graph-store" }
+codex-attachment-store = { path = "vendor/openai-codex/codex-rs/attachment-store" }
+codex-protocol = { path = "vendor/openai-codex/codex-rs/protocol" }
+codex-thread-store = { path = "vendor/openai-codex/codex-rs/thread-store" }
+kogwistar-store = { git = "https://github.com/humblemat810/kogwistar.git", rev = "e9673aa70ec933d1f4a8d33b35d31322329d4011" }
+md5 = "0.7"
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4", "v7"] }
+
+[dev-dependencies]
+kogwistar-store-memory = { git = "https://github.com/humblemat810/kogwistar.git", rev = "e9673aa70ec933d1f4a8d33b35d31322329d4011" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# Path dependencies do not inherit Codex's workspace patches. Keep these
+# reviewed forks aligned with vendor/openai-codex/codex-rs/Cargo.toml.
+[patch.crates-io]
+sqlx-core = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
+sqlx-sqlite = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
+tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
+tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }

@@ -1,0 +1,38 @@
+﻿vendor/*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+venv/
+.venv/
+env/
+.env
+.pytest-cache/
+.pytest-local-cache/
+.coverage
+htmlcov/
+.tox/
+
+# Rust
+target/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project local
+main/
+*.log

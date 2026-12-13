@@ -1,0 +1,61 @@
+# Kogwistar Codex Integration
+
+Rust implementations of OpenAI Codex storage traits backed by Kogwistar graph
+and event primitives. This repository follows
+[ADR-001](doc/adr_codex_kogwistar_replacement.md); it is not a Python
+compatibility layer and does not redefine Codex interfaces.
+
+## Current Scope
+
+- `KogwistarAgentGraphStore` implements Codex `AgentGraphStore`, including
+  single-parent replacement, status filters, sorted breadth-first descendants,
+  cycle protection, and workspace isolation.
+- `KogwistarQueueStore` implements Codex pending-input `QueueStore`, including
+  enqueue/update/delete/reorder, pagination, capacity, revision watch, and
+  serialized concurrent mutations through cloned adapter handles.
+- `KogwistarAttachmentStore` implements Codex `AttachmentStore` for persistent
+  graph attachments, ephemeral inline content, metadata resolution, and
+  missing-reference behavior.
+
+The verified backend is Kogwistar `InMemoryStore`. Thread history,
+`StateRuntime`, parser, memory, compaction, governed execution, PostgreSQL,
+and cross-process distributed authority remain open. See the
+[migration tracklist](doc/rust_migration_tracklist.md) before treating any ADR
+phase as complete.
+
+## Dependencies
+
+- Rust 1.95 or newer.
+- OpenAI Codex traits at `cc02805fc5bdf6690c3aae14678d5785c55909f8`, vendored
+  locally by `scripts/vendor-codex.sh`.
+- Kogwistar store crates at
+  `e9673aa70ec933d1f4a8d33b35d31322329d4011`, imported directly from GitHub.
+
+Vendor Codex on Linux, macOS, or WSL:
+
+```bash
+./scripts/vendor-codex.sh
+```
+
+Or use these PowerShell commands:
+
+```powershell
+git clone --filter=blob:none https://github.com/openai/codex.git vendor/openai-codex
+git -C vendor/openai-codex checkout --detach cc02805fc5bdf6690c3aae14678d5785c55909f8
+```
+
+## Validation
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+```
+
+The frozen batch passes 10/10 on Linux. GitHub Actions runs the same three
+commands after vendoring Codex.
+
+Native Windows compilation is currently blocked by an upstream Codex PTY
+type mismatch, not by these adapters. The reproduction and suggested upstream
+fix are documented in
+[`doc/upstream_codex_windows_build_issue.md`](doc/upstream_codex_windows_build_issue.md).
