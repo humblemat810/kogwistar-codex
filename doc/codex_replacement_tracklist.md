@@ -3,9 +3,9 @@
 ## Frozen Test Batch
 
 The completed adapter slice contains 10 integration tests. `CODEX-06` adds an
-explicitly scoped 4-test thread batch and 3-test lifecycle batch, for 17 tests
-total. New tests after this freeze require a reproduced regression or an
-explicit contract change.
+explicitly scoped 4-test thread batch, 3-test lifecycle batch, and 3-test
+semantic-memory batch, for 20 tests total. New tests after this freeze require
+a reproduced regression or an explicit contract change.
 
 | Selector | Result |
 |---|---|
@@ -26,8 +26,11 @@ explicit contract change.
 | `tests/thread_store_contract.rs::metadata_patch_merges_and_clears_fields_without_noop_writes` | PASS |
 | `tests/thread_store_contract.rs::archive_unarchive_enforces_visibility_and_metadata_eligibility` | PASS |
 | `tests/thread_store_contract.rs::delete_tombstones_thread_items_and_lineage_edges_atomically` | PASS |
+| `tests/history_memory_contract.rs::semantic_search_returns_canonical_document_and_related_edges` | PASS |
+| `tests/history_memory_contract.rs::unrelated_queries_and_other_workspaces_return_no_evidence` | PASS |
+| `tests/history_memory_contract.rs::mcp_lists_and_calls_the_same_semantic_history_path` | PASS |
 
-Validation: `cargo test --all-targets` passed 17/17 on Linux with Rust
+Validation: `cargo test --all-targets` passed 20/20 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -44,13 +47,13 @@ three steps for the preceding 14-test batch.
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy history, metadata patch, archive/unarchive/delete PASS; pagination, list, and model IDs OPEN |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | OPEN |
-| CODEX-08 | Integrate LLM-Wiki memory through its external API; do not implement LLM-Wiki here | OPEN |
+| CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, and live Codex lexical-vector PASS; provider-backed embeddings and LLM-Wiki API integration OPEN |
 | CODEX-09 | Integrate kg-doc-parser and Kogwistar Agent through their external APIs | OPEN |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 17/17 passing. No full ADR phase is marked complete, and
+The frozen batches are 20/20 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.

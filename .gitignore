@@ -36,3 +36,4 @@ Thumbs.db
 # Project local
 main/
 *.log
+.serena/

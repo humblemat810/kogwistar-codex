@@ -42,8 +42,8 @@ pub(crate) fn mutation(
             "document": record.document,
             "metadata": record.metadata,
         }),
+        embedding_dim: record.embedding.as_ref().map_or(0, Vec::len),
         record,
-        embedding_dim: 0,
     }
 }
 

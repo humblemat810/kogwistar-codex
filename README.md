@@ -21,6 +21,11 @@ compatibility layer and does not redefine Codex interfaces.
   Kogwistar thread nodes, item nodes, and lineage edges. Metadata patches,
   archive/unarchive, and atomic lifecycle deletion are also covered. Its
   remaining `ThreadStore` operations fail closed and are tracked as open work.
+- `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
+  canonical documents and related edges. `search_codex_history` exposes the
+  same path over MCP; the isolated live Codex experiment passes with
+  deterministic lexical vectors. Provider-backed embeddings and LLM-Wiki API
+  integration remain open.
 
 The verified backend is Kogwistar `InMemoryStore`. Thread history,
 `StateRuntime`, parser, memory, compaction, governed execution, PostgreSQL,
@@ -57,7 +62,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
-The frozen batch passes 10/10 on Linux. GitHub Actions runs the same three
+The frozen batches pass 20/20 on Linux. GitHub Actions runs the same three
 commands after vendoring Codex.
 
 Native Windows compilation is currently blocked by an upstream Codex PTY

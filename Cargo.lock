@@ -4130,6 +4130,7 @@ dependencies = [
 name = "kogwistar-codex"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "codex-agent-graph-store",
@@ -4141,7 +4142,12 @@ dependencies = [
  "kogwistar-store",
  "kogwistar-store-memory",
  "md5",
+ "reqwest",
+ "rmcp",
+ "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "uuid",
 ]
@@ -5753,6 +5759,7 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tracing",
  "unicode-general-category",
