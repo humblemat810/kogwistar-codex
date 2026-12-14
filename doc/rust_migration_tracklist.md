@@ -20,7 +20,8 @@ reproduced regression or an explicit contract change.
 
 Validation: `cargo test --all-targets` passed 10/10 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
-also passed.
+also passed. GitHub Actions run 49180546426 passed all three steps on
+`ubuntu-latest`.
 
 ## Implementation Items
 
@@ -30,7 +31,7 @@ also passed.
 | RUST-02 | Implement `AgentGraphStore` using canonical Kogwistar graph mutations | PASS: in-memory backend |
 | RUST-03 | Implement pending-input `QueueStore`, including revision watch and atomic reorder | PASS: shared-clone operation lock only |
 | RUST-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
-| RUST-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PENDING CI RUN |
+| RUST-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | RUST-06 | Implement `ThreadStore` against Codex's complete current trait | OPEN |
 | RUST-07 | Replace `StateRuntime` state/recovery semantics with Kogwistar projections | OPEN |
 | RUST-08 | Implement parser, memory, compaction, and governed-execution slices | OPEN |
