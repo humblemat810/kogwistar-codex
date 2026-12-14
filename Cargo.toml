@@ -11,7 +11,10 @@ base64 = "0.22"
 codex-agent-graph-store = { path = "vendor/openai-codex/codex-rs/agent-graph-store" }
 codex-attachment-store = { path = "vendor/openai-codex/codex-rs/attachment-store" }
 codex-protocol = { path = "vendor/openai-codex/codex-rs/protocol" }
+codex-rollout = { path = "vendor/openai-codex/codex-rs/rollout" }
+codex-state = { path = "vendor/openai-codex/codex-rs/state" }
 codex-thread-store = { path = "vendor/openai-codex/codex-rs/thread-store" }
+chrono = { version = "0.4", features = ["serde"] }
 kogwistar-store = { git = "https://github.com/humblemat810/kogwistar.git", rev = "e9673aa70ec933d1f4a8d33b35d31322329d4011" }
 md5 = "0.7"
 serde_json = "1"

@@ -7,7 +7,9 @@ mod agent_graph_store;
 mod attachment_store;
 mod queue_store;
 mod store;
+mod thread_store;
 
 pub use agent_graph_store::KogwistarAgentGraphStore;
 pub use attachment_store::KogwistarAttachmentStore;
 pub use queue_store::KogwistarQueueStore;
+pub use thread_store::KogwistarThreadStore;
