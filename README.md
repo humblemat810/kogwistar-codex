@@ -18,8 +18,9 @@ compatibility layer and does not redefine Codex interfaces.
   missing-reference behavior.
 - `KogwistarThreadStore` currently supports legacy thread creation, raw
   rollout append, resume/replay, history loading, and basic reads through
-  Kogwistar thread nodes, item nodes, and lineage edges. Its remaining
-  `ThreadStore` operations fail closed and are tracked as open work.
+  Kogwistar thread nodes, item nodes, and lineage edges. Metadata patches,
+  archive/unarchive, and atomic lifecycle deletion are also covered. Its
+  remaining `ThreadStore` operations fail closed and are tracked as open work.
 
 The verified backend is Kogwistar `InMemoryStore`. Thread history,
 `StateRuntime`, parser, memory, compaction, governed execution, PostgreSQL,

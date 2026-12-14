@@ -13,15 +13,17 @@ use codex_state::SessionModelIdStore;
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams,
     ListThreadsParams, LoadThreadHistoryParams, PersistContext, ReadThreadByRolloutPathParams,
-    ReadThreadParams, ResumeThreadParams, StoredThread, StoredThreadHistory, ThreadPage,
-    ThreadStore, ThreadStoreError, ThreadStoreFuture, ThreadStoreResult,
+    ReadThreadParams, ResumeThreadParams, StoredThread, StoredThreadHistory, ThreadMetadataPatch,
+    ThreadPage, ThreadStore, ThreadStoreError, ThreadStoreFuture, ThreadStoreResult,
     UpdateThreadMetadataParams,
 };
 use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope, StoreError};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::store::{NODES_TABLE, is_tombstoned, metadata, mutation, read_records, scope};
+use crate::store::{
+    EDGES_TABLE, NODES_TABLE, is_tombstoned, metadata, mutation, read_records, scope,
+};
 
 const THREAD_KIND: &str = "codex.thread";
 const THREAD_ITEM_KIND: &str = "codex.thread_item";
@@ -88,7 +90,10 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
         })
     }
 
-    async fn history(&self, thread_id: ThreadId) -> ThreadStoreResult<Vec<RolloutItem>> {
+    async fn thread_item_records(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreResult<Vec<GraphRecord>> {
         self.thread_record(thread_id).await?;
         let records = read_records(self.store.as_ref(), &self.scope, NODES_TABLE, None)
             .await
@@ -104,7 +109,12 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
             })
             .collect::<Vec<_>>();
         item_records.sort_by_key(|record| integer_metadata(record, "ordinal"));
-        item_records
+        Ok(item_records)
+    }
+
+    async fn history(&self, thread_id: ThreadId) -> ThreadStoreResult<Vec<RolloutItem>> {
+        self.thread_item_records(thread_id)
+            .await?
             .into_iter()
             .map(|record| {
                 let document =
@@ -141,7 +151,14 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
 
     async fn stored_thread(&self, params: ReadThreadParams) -> ThreadStoreResult<StoredThread> {
         let record = self.thread_record(params.thread_id).await?;
+        let archived_at = optional_timestamp_metadata(&record, "archived_at")?;
+        if archived_at.is_some() && !params.include_archived {
+            return Err(ThreadStoreError::ThreadNotFound {
+                thread_id: params.thread_id,
+            });
+        }
         let created = self.create_params(params.thread_id).await?;
+        let patch = metadata_patch_from_record(&record)?;
         let history = if params.include_history {
             Some(
                 self.stored_history(LoadThreadHistoryParams {
@@ -154,42 +171,87 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
             None
         };
         Ok(StoredThread {
-            creator_user_id: created.creator_user_id.clone(),
-            creator_account_id: created.creator_account_id.clone(),
-            originator: (!created.originator.is_empty()).then(|| created.originator.clone()),
+            creator_user_id: created
+                .creator_user_id
+                .clone()
+                .or_else(|| patch.creator_user_id.clone()),
+            creator_account_id: created
+                .creator_account_id
+                .clone()
+                .or_else(|| patch.creator_account_id.clone()),
+            originator: patch
+                .originator
+                .clone()
+                .or_else(|| (!created.originator.is_empty()).then(|| created.originator.clone())),
             thread_id: params.thread_id,
             extra_config: created.extra_config.clone(),
-            rollout_path: None,
+            rollout_path: patch.rollout_path.clone(),
             forked_from_id: created.forked_from_id,
             attached_to_thread_id: created.forked_from_id.filter(|_| created.attached_thread),
             parent_thread_id: created.parent_thread_id,
-            preview: String::new(),
-            name: None,
-            model_provider: created.metadata.model_provider.clone(),
-            model: None,
-            reasoning_effort: None,
-            created_at: timestamp_metadata(&record, "created_at")?,
-            updated_at: timestamp_metadata(&record, "updated_at")?,
-            recency_at: timestamp_metadata(&record, "updated_at")?,
-            archived_at: None,
+            preview: patch.preview.clone().unwrap_or_default(),
+            name: patch.name.clone().flatten(),
+            model_provider: patch
+                .model_provider
+                .clone()
+                .unwrap_or_else(|| created.metadata.model_provider.clone()),
+            model: patch.model.clone(),
+            reasoning_effort: patch.reasoning_effort.clone().flatten(),
+            created_at: patch
+                .created_at
+                .unwrap_or(timestamp_metadata(&record, "created_at")?),
+            updated_at: patch
+                .updated_at
+                .unwrap_or(timestamp_metadata(&record, "updated_at")?),
+            recency_at: patch
+                .advance_recency_at
+                .or(patch.updated_at)
+                .unwrap_or(timestamp_metadata(&record, "updated_at")?),
+            archived_at,
             section: None,
             section_position: None,
             section_entered_at: None,
-            project_id: None,
-            daybreak_enabled: None,
-            cwd: created.metadata.cwd.clone().unwrap_or_default(),
-            cli_version: String::new(),
-            source: created.source.clone(),
+            project_id: patch.project_id.clone().flatten(),
+            daybreak_enabled: patch.daybreak_enabled,
+            cwd: patch
+                .cwd
+                .clone()
+                .or_else(|| created.metadata.cwd.clone())
+                .unwrap_or_default(),
+            cli_version: patch.cli_version.clone().unwrap_or_default(),
+            source: patch
+                .source
+                .clone()
+                .unwrap_or_else(|| created.source.clone()),
             history_mode: created.history_mode,
-            thread_source: created.thread_source.clone(),
-            agent_nickname: created.source.get_nickname(),
-            agent_role: created.source.get_agent_role(),
-            agent_path: created.source.get_agent_path().map(Into::into),
+            thread_source: patch
+                .thread_source
+                .clone()
+                .flatten()
+                .or_else(|| created.thread_source.clone()),
+            agent_nickname: patch
+                .agent_nickname
+                .clone()
+                .flatten()
+                .or_else(|| created.source.get_nickname()),
+            agent_role: patch
+                .agent_role
+                .clone()
+                .flatten()
+                .or_else(|| created.source.get_agent_role()),
+            agent_path: patch
+                .agent_path
+                .clone()
+                .flatten()
+                .or_else(|| created.source.get_agent_path().map(Into::into)),
             git_info: None,
-            approval_mode: AskForApproval::Never,
-            permission_profile: PermissionProfile::read_only(),
-            token_usage: None,
-            first_user_message: None,
+            approval_mode: patch.approval_mode.unwrap_or(AskForApproval::Never),
+            permission_profile: patch
+                .permission_profile
+                .clone()
+                .unwrap_or_else(PermissionProfile::read_only),
+            token_usage: patch.token_usage.clone(),
+            first_user_message: patch.first_user_message.clone(),
             history,
         })
     }
@@ -400,39 +462,110 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
 
     fn update_thread_metadata(
         &self,
-        _params: UpdateThreadMetadataParams,
+        params: UpdateThreadMetadataParams,
     ) -> ThreadStoreFuture<'_, Option<StoredThread>> {
-        Box::pin(async {
-            Err(ThreadStoreError::Unsupported {
-                operation: "update_thread_metadata",
+        Box::pin(async move {
+            if params.patch.git_info.is_some() {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "git_metadata",
+                });
+            }
+            if params.patch.is_empty() {
+                return Ok(None);
+            }
+            let _guard = self.operation_lock.lock().await;
+            let mut record = self.thread_record(params.thread_id).await?;
+            if record.metadata.contains_key("archived_at") && !params.include_archived {
+                return Err(ThreadStoreError::ThreadNotFound {
+                    thread_id: params.thread_id,
+                });
+            }
+            let mut patch = metadata_patch_from_record(&record)?;
+            patch.merge(params.patch);
+            record.metadata.insert(
+                "metadata_patch".to_owned(),
+                serde_json::to_value(&patch).map_err(json_error)?,
+            );
+            touch_thread_record(&mut record);
+            self.apply(vec![mutation(&self.scope, "node", "REPLACE", record)])
+                .await?;
+            self.stored_thread(ReadThreadParams {
+                thread_id: params.thread_id,
+                include_archived: true,
+                include_history: false,
             })
+            .await
+            .map(Some)
         })
     }
 
-    fn archive_thread(&self, _params: ArchiveThreadParams) -> ThreadStoreFuture<'_, ()> {
-        Box::pin(async {
-            Err(ThreadStoreError::Unsupported {
-                operation: "archive_thread",
-            })
+    fn archive_thread(&self, params: ArchiveThreadParams) -> ThreadStoreFuture<'_, ()> {
+        Box::pin(async move {
+            let _guard = self.operation_lock.lock().await;
+            let mut record = self.thread_record(params.thread_id).await?;
+            if record.metadata.contains_key("archived_at") {
+                return Ok(());
+            }
+            record.metadata.insert(
+                "archived_at".to_owned(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+            touch_thread_record(&mut record);
+            self.apply(vec![mutation(&self.scope, "node", "REPLACE", record)])
+                .await
         })
     }
 
-    fn unarchive_thread(
-        &self,
-        _params: ArchiveThreadParams,
-    ) -> ThreadStoreFuture<'_, StoredThread> {
-        Box::pin(async {
-            Err(ThreadStoreError::Unsupported {
-                operation: "unarchive_thread",
+    fn unarchive_thread(&self, params: ArchiveThreadParams) -> ThreadStoreFuture<'_, StoredThread> {
+        Box::pin(async move {
+            let _guard = self.operation_lock.lock().await;
+            let mut record = self.thread_record(params.thread_id).await?;
+            if record.metadata.remove("archived_at").is_some() {
+                touch_thread_record(&mut record);
+                self.apply(vec![mutation(&self.scope, "node", "REPLACE", record)])
+                    .await?;
+            }
+            self.stored_thread(ReadThreadParams {
+                thread_id: params.thread_id,
+                include_archived: true,
+                include_history: false,
             })
+            .await
         })
     }
 
-    fn delete_thread(&self, _params: DeleteThreadParams) -> ThreadStoreFuture<'_, ()> {
-        Box::pin(async {
-            Err(ThreadStoreError::Unsupported {
-                operation: "delete_thread",
-            })
+    fn delete_thread(&self, params: DeleteThreadParams) -> ThreadStoreFuture<'_, ()> {
+        Box::pin(async move {
+            let _guard = self.operation_lock.lock().await;
+            let thread_record = self.thread_record(params.thread_id).await?;
+            let thread_node_id = thread_record.id.clone();
+            let item_records = self.thread_item_records(params.thread_id).await?;
+            let lineage_edges = read_records(self.store.as_ref(), &self.scope, EDGES_TABLE, None)
+                .await
+                .map_err(internal_error)?
+                .into_iter()
+                .filter(|record| {
+                    string_metadata(record, "source_node_id").as_deref()
+                        == Some(thread_node_id.as_str())
+                        || string_metadata(record, "target_node_id").as_deref()
+                            == Some(thread_node_id.as_str())
+                });
+            let mut mutations = Vec::new();
+            for mut record in std::iter::once(thread_record).chain(item_records) {
+                record.metadata.insert(
+                    "lifecycle_status".to_owned(),
+                    Value::String("tombstoned".to_owned()),
+                );
+                mutations.push(mutation(&self.scope, "node", "TOMBSTONE", record));
+            }
+            for mut record in lineage_edges {
+                record.metadata.insert(
+                    "lifecycle_status".to_owned(),
+                    Value::String("tombstoned".to_owned()),
+                );
+                mutations.push(mutation(&self.scope, "edge", "TOMBSTONE", record));
+            }
+            self.apply(mutations).await
         })
     }
 }
@@ -546,6 +679,43 @@ fn timestamp_metadata(record: &GraphRecord, key: &str) -> ThreadStoreResult<Date
         .map_err(|error| ThreadStoreError::Internal {
             message: format!("graph record {} has invalid {key}: {error}", record.id),
         })
+}
+
+fn optional_timestamp_metadata(
+    record: &GraphRecord,
+    key: &str,
+) -> ThreadStoreResult<Option<DateTime<Utc>>> {
+    if !record.metadata.contains_key(key) {
+        return Ok(None);
+    }
+    timestamp_metadata(record, key).map(Some)
+}
+
+fn metadata_patch_from_record(record: &GraphRecord) -> ThreadStoreResult<ThreadMetadataPatch> {
+    record
+        .metadata
+        .get("metadata_patch")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| ThreadStoreError::Internal {
+            message: format!(
+                "graph record {} has invalid metadata patch: {error}",
+                record.id
+            ),
+        })
+        .map(Option::unwrap_or_default)
+}
+
+fn touch_thread_record(record: &mut GraphRecord) {
+    let revision = integer_metadata(record, "revision") + 1;
+    record
+        .metadata
+        .insert("revision".to_owned(), Value::Number(revision.into()));
+    record.metadata.insert(
+        "updated_at".to_owned(),
+        Value::String(Utc::now().to_rfc3339()),
+    );
 }
 
 fn json_error(error: serde_json::Error) -> ThreadStoreError {

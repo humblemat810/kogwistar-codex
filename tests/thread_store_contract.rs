@@ -6,8 +6,9 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
-    AppendThreadItemsParams, LoadThreadHistoryParams, ReadThreadParams, ResumeThreadParams,
-    ThreadMetadataPatch, ThreadStore, ThreadStoreError, UpdateThreadMetadataParams,
+    AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, LoadThreadHistoryParams,
+    ReadThreadParams, ResumeThreadParams, ThreadMetadataPatch, ThreadStore, ThreadStoreError,
+    UpdateThreadMetadataParams,
 };
 use kogwistar_codex::KogwistarThreadStore;
 use kogwistar_store::{GraphMutationStore, GraphProjectionRead, GraphScope, MetadataFilter};
@@ -220,18 +221,217 @@ async fn unimplemented_thread_operations_fail_closed() {
             operation: "resume_with_supplied_history"
         }
     ));
-    let metadata_update = store
+    let model_ids = match store.model_ids() {
+        Err(error) => error,
+        Ok(_) => panic!("model IDs must remain unsupported in this slice"),
+    };
+    assert!(matches!(
+        model_ids,
+        ThreadStoreError::Unsupported {
+            operation: "model_ids"
+        }
+    ));
+}
+
+#[tokio::test]
+async fn metadata_patch_merges_and_clears_fields_without_noop_writes() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(140);
+    store
+        .create_thread(create_thread_params(thread))
+        .await
+        .unwrap();
+
+    let updated = store
+        .update_thread_metadata(UpdateThreadMetadataParams {
+            thread_id: thread,
+            patch: ThreadMetadataPatch {
+                name: Some(Some("renamed thread".to_owned())),
+                preview: Some("preview text".to_owned()),
+                model_provider: Some("patched-provider".to_owned()),
+                first_user_message: Some("hello".to_owned()),
+                ..ThreadMetadataPatch::default()
+            },
+            include_archived: false,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.name.as_deref(), Some("renamed thread"));
+    assert_eq!(updated.preview, "preview text");
+    assert_eq!(updated.model_provider, "patched-provider");
+    assert_eq!(updated.first_user_message.as_deref(), Some("hello"));
+
+    let noop = store
         .update_thread_metadata(UpdateThreadMetadataParams {
             thread_id: thread,
             patch: ThreadMetadataPatch::default(),
             include_archived: false,
         })
         .await
-        .unwrap_err();
+        .unwrap();
+    assert!(noop.is_none());
+
+    let cleared = store
+        .update_thread_metadata(UpdateThreadMetadataParams {
+            thread_id: thread,
+            patch: ThreadMetadataPatch {
+                name: Some(None),
+                ..ThreadMetadataPatch::default()
+            },
+            include_archived: false,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cleared.name.is_none());
+    assert_eq!(cleared.preview, "preview text");
+}
+
+#[tokio::test]
+async fn archive_unarchive_enforces_visibility_and_metadata_eligibility() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(150);
+    store
+        .create_thread(create_thread_params(thread))
+        .await
+        .unwrap();
+    store
+        .archive_thread(ArchiveThreadParams { thread_id: thread })
+        .await
+        .unwrap();
+
     assert!(matches!(
-        metadata_update,
-        ThreadStoreError::Unsupported {
-            operation: "update_thread_metadata"
-        }
+        store
+            .read_thread(ReadThreadParams {
+                thread_id: thread,
+                include_archived: false,
+                include_history: false,
+            })
+            .await
+            .unwrap_err(),
+        ThreadStoreError::ThreadNotFound { .. }
     ));
+    let archived = store
+        .read_thread(ReadThreadParams {
+            thread_id: thread,
+            include_archived: true,
+            include_history: false,
+        })
+        .await
+        .unwrap();
+    assert!(archived.archived_at.is_some());
+    assert!(matches!(
+        store
+            .update_thread_metadata(UpdateThreadMetadataParams {
+                thread_id: thread,
+                patch: ThreadMetadataPatch {
+                    preview: Some("not allowed".to_owned()),
+                    ..ThreadMetadataPatch::default()
+                },
+                include_archived: false,
+            })
+            .await
+            .unwrap_err(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+
+    let restored = store
+        .unarchive_thread(ArchiveThreadParams { thread_id: thread })
+        .await
+        .unwrap();
+    assert!(restored.archived_at.is_none());
+    assert!(
+        store
+            .read_thread(ReadThreadParams {
+                thread_id: thread,
+                include_archived: false,
+                include_history: false,
+            })
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn delete_tombstones_thread_items_and_lineage_edges_atomically() {
+    let backend = backend();
+    let store = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    let thread = thread_id(160);
+    let mut created = create_thread_params(thread);
+    created.parent_thread_id = Some(thread_id(161));
+    created.forked_from_id = Some(thread_id(162));
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::DynamicToolsUpdated {
+                thread_id: thread,
+                tools: Vec::new(),
+            }],
+        })
+        .await
+        .unwrap();
+
+    store
+        .delete_thread(DeleteThreadParams { thread_id: thread })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .load_history(LoadThreadHistoryParams {
+                thread_id: thread,
+                include_archived: true,
+            })
+            .await
+            .unwrap_err(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+    assert!(matches!(
+        store
+            .delete_thread(DeleteThreadParams { thread_id: thread })
+            .await
+            .unwrap_err(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+
+    for table in ["gke_nodes", "gke_edges"] {
+        let records = backend
+            .graph_projection_records(GraphProjectionRead {
+                scope: GraphScope {
+                    namespace: "codex".to_owned(),
+                    workspace_id: Some("workspace-a".to_owned()),
+                    graph_space: Some("codex".to_owned()),
+                },
+                table: table.to_owned(),
+                ids: None,
+                metadata: MetadataFilter::default(),
+                limit: 100,
+            })
+            .await
+            .unwrap();
+        let owned = records
+            .into_iter()
+            .filter(|record| {
+                record
+                    .metadata
+                    .get("thread_id")
+                    .and_then(|value| value.as_str())
+                    == Some(thread.to_string().as_str())
+                    || record
+                        .metadata
+                        .get("child_thread_id")
+                        .and_then(|value| value.as_str())
+                        == Some(thread.to_string().as_str())
+            })
+            .collect::<Vec<_>>();
+        assert!(!owned.is_empty());
+        assert!(owned.iter().all(|record| {
+            record
+                .metadata
+                .get("lifecycle_status")
+                .and_then(|value| value.as_str())
+                == Some("tombstoned")
+        }));
+    }
 }
