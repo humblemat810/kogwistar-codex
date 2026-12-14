@@ -1,4 +1,4 @@
-# Rust Migration Tracklist
+# Codex Core Replacement Tracklist
 
 ## Frozen Test Batch
 
@@ -23,20 +23,24 @@ Validation: `cargo test --all-targets` passed 10/10 on Linux with Rust
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest`.
 
-## Implementation Items
+## Integration Items
 
 | ID | Item | State |
 |---|---|---|
-| RUST-01 | Import real Codex traits and pinned Kogwistar store dependencies | PASS |
-| RUST-02 | Implement `AgentGraphStore` using canonical Kogwistar graph mutations | PASS: in-memory backend |
-| RUST-03 | Implement pending-input `QueueStore`, including revision watch and atomic reorder | PASS: shared-clone operation lock only |
-| RUST-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
-| RUST-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
-| RUST-06 | Implement `ThreadStore` against Codex's complete current trait | OPEN |
-| RUST-07 | Replace `StateRuntime` state/recovery semantics with Kogwistar projections | OPEN |
-| RUST-08 | Implement parser, memory, compaction, and governed-execution slices | OPEN |
-| RUST-09 | Prove PostgreSQL atomicity, cross-process queue coordination, and distributed authority | OPEN |
-| RUST-10 | Compile on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
+| CODEX-01 | Import real Codex traits and pinned Kogwistar store dependencies | PASS |
+| CODEX-02 | Implement `AgentGraphStore` using canonical Kogwistar graph mutations | PASS: in-memory backend |
+| CODEX-03 | Implement pending-input `QueueStore`, including revision watch and atomic reorder | PASS: shared-clone operation lock only |
+| CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
+| CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
+| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | OPEN |
+| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | OPEN |
+| CODEX-08 | Integrate LLM-Wiki memory through its external API; do not implement LLM-Wiki here | OPEN |
+| CODEX-09 | Integrate kg-doc-parser and Kogwistar Agent through their external APIs | OPEN |
+| CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
+| CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | OPEN |
+| CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
 The frozen slice is 10/10 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
+Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
+their own repositories.

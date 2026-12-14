@@ -20,8 +20,8 @@ compatibility layer and does not redefine Codex interfaces.
 The verified backend is Kogwistar `InMemoryStore`. Thread history,
 `StateRuntime`, parser, memory, compaction, governed execution, PostgreSQL,
 and cross-process distributed authority remain open. See the
-[migration tracklist](doc/rust_migration_tracklist.md) before treating any ADR
-phase as complete.
+[Codex replacement tracklist](doc/codex_replacement_tracklist.md) before
+treating any ADR phase as complete.
 
 ## Dependencies
 
