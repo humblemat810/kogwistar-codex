@@ -26,7 +26,8 @@ this freeze require a reproduced regression or an explicit contract change.
 Validation: `cargo test --all-targets` passed 14/14 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
-`ubuntu-latest`.
+`ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
+three steps for the current 14-test batch.
 
 ## Integration Items
 
