@@ -34,7 +34,8 @@ Validation: `cargo test --all-targets` passed 20/20 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
-three steps for the preceding 14-test batch.
+three steps for the preceding 14-test batch; run 49316973767 passed all three
+steps for the current 20-test batch.
 
 ## Integration Items
 
