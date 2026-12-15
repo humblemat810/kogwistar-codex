@@ -35,7 +35,8 @@ Validation: `cargo test --all-targets` passed 20/20 on Linux with Rust
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
 three steps for the preceding 14-test batch; run 49316973767 passed all three
-steps for the current 20-test batch.
+steps for the 20-test semantic-memory batch; run 49434764161 passed all three
+steps for the current 20-test batch including the custom Codex binary.
 
 ## Integration Items
 
