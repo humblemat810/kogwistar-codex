@@ -2,13 +2,15 @@ mod common;
 
 use std::sync::Arc;
 
+use chrono::{Duration, TimeZone};
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
-    AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, LoadThreadHistoryParams,
-    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, RevertThreadParams,
-    ThreadMetadataPatch, ThreadStore, ThreadStoreError, UpdateThreadMetadataParams,
+    AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, ForkBoundary,
+    LoadThreadHistoryParams, PrepareForkParams, ReadThreadByRolloutPathParams, ReadThreadParams,
+    ResumeThreadParams, RevertThreadParams, ThreadMetadataPatch, ThreadStore, ThreadStoreError,
+    UpdateThreadMetadataParams,
 };
 use kogwistar_codex::KogwistarThreadStore;
 use kogwistar_store::{GraphMutationStore, GraphProjectionRead, GraphScope, MetadataFilter};
@@ -80,6 +82,189 @@ async fn create_append_resume_and_read_round_trip_raw_items() {
     assert_eq!(read.model_provider, "kogwistar-test-provider");
     assert_eq!(read.cwd, created.metadata.cwd.unwrap());
     assert_eq!(read.history.unwrap().items.len(), 2);
+}
+
+#[tokio::test]
+async fn list_threads_sorts_paginates_and_filters_archives() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let start = TimeZone::from_utc_datetime(
+        &chrono::Utc,
+        &chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap(),
+    );
+    for (offset, name) in [(0, "alpha"), (1, "beta"), (2, "gamma")] {
+        let thread = thread_id(400 + offset);
+        store
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+        store
+            .update_thread_metadata(UpdateThreadMetadataParams {
+                thread_id: thread,
+                patch: ThreadMetadataPatch {
+                    name: Some(Some(name.to_owned())),
+                    created_at: Some(start + Duration::days(offset as i64)),
+                    ..ThreadMetadataPatch::default()
+                },
+                include_archived: false,
+            })
+            .await
+            .unwrap();
+    }
+    let mut params = list_params();
+    params.page_size = 2;
+    let first_page = store.list_threads(params.clone()).await.unwrap();
+    assert_eq!(first_page.items.len(), 2);
+    assert_eq!(first_page.items[0].name.as_deref(), Some("alpha"));
+    assert_eq!(first_page.items[1].name.as_deref(), Some("beta"));
+    let cursor = first_page.next_cursor.unwrap();
+    params.cursor = Some(cursor);
+    let second_page = store.list_threads(params).await.unwrap();
+    assert_eq!(second_page.items.len(), 1);
+    assert_eq!(second_page.items[0].name.as_deref(), Some("gamma"));
+    assert!(second_page.next_cursor.is_none());
+
+    store
+        .archive_thread(ArchiveThreadParams {
+            thread_id: thread_id(402),
+        })
+        .await
+        .unwrap();
+    let mut archived_params = list_params();
+    archived_params.archived = true;
+    let archived = store.list_threads(archived_params).await.unwrap();
+    assert_eq!(archived.items.len(), 1);
+    assert_eq!(archived.items[0].name.as_deref(), Some("gamma"));
+    assert_eq!(
+        store.list_threads(list_params()).await.unwrap().items.len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn list_threads_applies_provider_cwd_and_search_filters() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    for (thread, provider, cwd, preview) in [
+        (thread_id(410), "provider-a", "workspaces/a", "alpha fact"),
+        (thread_id(411), "provider-b", "workspaces/b", "other"),
+    ] {
+        store
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+        store
+            .update_thread_metadata(UpdateThreadMetadataParams {
+                thread_id: thread,
+                patch: ThreadMetadataPatch {
+                    model_provider: Some(provider.to_owned()),
+                    cwd: Some(std::path::PathBuf::from(cwd)),
+                    preview: Some(preview.to_owned()),
+                    ..ThreadMetadataPatch::default()
+                },
+                include_archived: false,
+            })
+            .await
+            .unwrap();
+    }
+    let mut params = list_params();
+    params.model_providers = Some(vec!["provider-a".to_owned()]);
+    let provider_page = store.list_threads(params).await.unwrap();
+    assert_eq!(provider_page.items.len(), 1);
+    assert_eq!(provider_page.items[0].model_provider, "provider-a");
+
+    let mut params = list_params();
+    params.cwd_filters = Some(vec![std::path::PathBuf::from("workspaces/a")]);
+    assert_eq!(store.list_threads(params).await.unwrap().items.len(), 1);
+    let mut params = list_params();
+    params.search_term = Some("alpha".to_owned());
+    assert_eq!(store.list_threads(params).await.unwrap().items.len(), 1);
+}
+
+#[tokio::test]
+async fn list_threads_honors_spawn_and_attached_relationships() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let parent = thread_id(420);
+    let child = thread_id(421);
+    let grandchild = thread_id(422);
+    let attached = thread_id(423);
+    for (thread, parent_id, forked_from, attached_thread) in [
+        (parent, None, None, false),
+        (child, Some(parent), None, false),
+        (grandchild, Some(child), None, false),
+        (attached, None, Some(parent), true),
+    ] {
+        let mut created = create_thread_params(thread);
+        created.parent_thread_id = parent_id;
+        created.forked_from_id = forked_from;
+        created.attached_thread = attached_thread;
+        store.create_thread(created).await.unwrap();
+    }
+    let mut params = list_params();
+    params.relation_filter = Some(codex_thread_store::ThreadRelationFilter::DirectChildrenOf(
+        parent,
+    ));
+    let direct = store.list_threads(params.clone()).await.unwrap();
+    assert_eq!(direct.items.len(), 1);
+    assert_eq!(direct.items[0].thread_id, child);
+
+    params.relation_filter = Some(codex_thread_store::ThreadRelationFilter::DescendantsOf(
+        parent,
+    ));
+    let descendants = store.list_threads(params.clone()).await.unwrap();
+    assert_eq!(descendants.items.len(), 2);
+    assert!(
+        descendants
+            .items
+            .iter()
+            .any(|thread| thread.thread_id == child)
+    );
+    assert!(
+        descendants
+            .items
+            .iter()
+            .any(|thread| thread.thread_id == grandchild)
+    );
+
+    params.relation_filter = Some(codex_thread_store::ThreadRelationFilter::AttachedThreadsOf(
+        parent,
+    ));
+    let attached_page = store.list_threads(params.clone()).await.unwrap();
+    assert_eq!(attached_page.items.len(), 1);
+    assert_eq!(attached_page.items[0].thread_id, attached);
+
+    params.relation_filter = None;
+    assert_eq!(
+        store
+            .list_threads(params.clone())
+            .await
+            .unwrap()
+            .items
+            .len(),
+        3
+    );
+    params.relation_filter = Some(codex_thread_store::ThreadRelationFilter::IncludeAttached);
+    assert_eq!(store.list_threads(params).await.unwrap().items.len(), 4);
+}
+
+fn list_params() -> codex_thread_store::ListThreadsParams {
+    codex_thread_store::ListThreadsParams {
+        included_thread_ids: None,
+        page_size: 50,
+        cursor: None,
+        sort_key: codex_thread_store::ThreadSortKey::CreatedAt,
+        sort_direction: codex_thread_store::SortDirection::Asc,
+        allowed_sources: Vec::new(),
+        model_providers: None,
+        cwd_filters: None,
+        section: None,
+        project_id: None,
+        archived: false,
+        search_term: None,
+        relation_filter: None,
+        use_state_db_only: false,
+    }
 }
 
 #[tokio::test]
@@ -218,29 +403,17 @@ async fn unimplemented_thread_operations_fail_closed() {
             operation: "revert_thread"
         }
     ));
-    let list_threads = store
-        .list_threads(codex_thread_store::ListThreadsParams {
-            included_thread_ids: None,
-            page_size: 1,
-            cursor: None,
-            sort_key: codex_thread_store::ThreadSortKey::CreatedAt,
-            sort_direction: codex_thread_store::SortDirection::Asc,
-            allowed_sources: Vec::new(),
-            model_providers: None,
-            cwd_filters: None,
-            section: None,
-            project_id: None,
-            archived: false,
-            search_term: None,
-            relation_filter: None,
-            use_state_db_only: false,
+    let prepare_fork = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: thread,
+            boundary: ForkBoundary::Latest,
         })
         .await
         .unwrap_err();
     assert!(matches!(
-        list_threads,
+        prepare_fork,
         ThreadStoreError::Unsupported {
-            operation: "list_threads"
+            operation: "prepare_fork"
         }
     ));
 }

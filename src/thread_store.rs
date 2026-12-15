@@ -559,9 +559,162 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
     }
 
     fn list_threads(&self, _params: ListThreadsParams) -> ThreadStoreFuture<'_, ThreadPage> {
-        Box::pin(async {
-            Err(ThreadStoreError::Unsupported {
-                operation: "list_threads",
+        Box::pin(async move {
+            if _params.use_state_db_only {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "state_db_only_threads",
+                });
+            }
+            let records = read_records(self.store.as_ref(), &self.scope, NODES_TABLE, None)
+                .await
+                .map_err(internal_error)?;
+            let mut threads = Vec::new();
+            for record in records.into_iter().filter(|record| {
+                !is_tombstoned(record)
+                    && record.metadata.get("codex_kind").and_then(Value::as_str)
+                        == Some(THREAD_KIND)
+            }) {
+                let thread_id_value = string_metadata(&record, "thread_id").ok_or_else(|| {
+                    ThreadStoreError::Internal {
+                        message: format!("graph record {} has no thread_id", record.id),
+                    }
+                })?;
+                let thread_id = ThreadId::from_string(&thread_id_value).map_err(|error| {
+                    ThreadStoreError::Internal {
+                        message: format!("invalid thread id in {}: {error}", record.id),
+                    }
+                })?;
+                threads.push(
+                    self.stored_thread(ReadThreadParams {
+                        thread_id,
+                        include_archived: true,
+                        include_history: false,
+                    })
+                    .await?,
+                );
+            }
+            threads.retain(|thread| {
+                if let Some(ids) = &_params.included_thread_ids {
+                    return ids.contains(&thread.thread_id);
+                }
+                true
+            });
+            threads.retain(|thread| {
+                if !_params.allowed_sources.is_empty() {
+                    return _params.allowed_sources.contains(&thread.source);
+                }
+                true
+            });
+            threads.retain(|thread| {
+                if let Some(providers) = &_params.model_providers {
+                    return providers.contains(&thread.model_provider);
+                }
+                true
+            });
+            threads.retain(|thread| {
+                if let Some(filters) = &_params.cwd_filters {
+                    return codex_rollout::matches_cwd_filters(&thread.cwd, filters);
+                }
+                true
+            });
+            threads.retain(|thread| {
+                if let Some(section) = &_params.section {
+                    return thread.section.as_ref().map(|section| &section.id) == section.as_ref();
+                }
+                true
+            });
+            threads.retain(|thread| {
+                if let Some(project_id) = &_params.project_id {
+                    return &thread.project_id == project_id;
+                }
+                true
+            });
+            threads.retain(|thread| thread.archived_at.is_some() == _params.archived);
+            threads.retain(|thread| {
+                if let Some(search_term) = &_params.search_term {
+                    let search_term = search_term.to_lowercase();
+                    return format!(
+                        "{} {}",
+                        thread.name.as_deref().unwrap_or_default(),
+                        thread.preview
+                    )
+                    .to_lowercase()
+                    .contains(&search_term);
+                }
+                true
+            });
+            match _params.relation_filter {
+                Some(codex_thread_store::ThreadRelationFilter::DirectChildrenOf(parent)) => {
+                    threads.retain(|thread| thread.parent_thread_id == Some(parent));
+                }
+                Some(codex_thread_store::ThreadRelationFilter::AttachedThreadsOf(parent)) => {
+                    threads.retain(|thread| thread.attached_to_thread_id == Some(parent));
+                }
+                Some(codex_thread_store::ThreadRelationFilter::DescendantsOf(ancestor)) => {
+                    let mut subtree = std::collections::BTreeSet::from([ancestor.to_string()]);
+                    loop {
+                        let mut discovered = false;
+                        for thread in &threads {
+                            if thread
+                                .parent_thread_id
+                                .is_some_and(|parent| subtree.contains(&parent.to_string()))
+                            {
+                                discovered |= subtree.insert(thread.thread_id.to_string());
+                            }
+                        }
+                        if !discovered {
+                            break;
+                        }
+                    }
+                    threads.retain(|thread| {
+                        thread.thread_id != ancestor
+                            && subtree.contains(&thread.thread_id.to_string())
+                    });
+                }
+                Some(codex_thread_store::ThreadRelationFilter::IncludeAttached) => {}
+                None => threads.retain(|thread| thread.attached_to_thread_id.is_none()),
+            }
+            threads.sort_by(|left, right| {
+                let ordering = match _params.sort_key {
+                    codex_thread_store::ThreadSortKey::CreatedAt => {
+                        left.created_at.cmp(&right.created_at)
+                    }
+                    codex_thread_store::ThreadSortKey::UpdatedAt => {
+                        left.updated_at.cmp(&right.updated_at)
+                    }
+                    codex_thread_store::ThreadSortKey::RecencyAt => {
+                        left.recency_at.cmp(&right.recency_at)
+                    }
+                    codex_thread_store::ThreadSortKey::SectionPosition => left
+                        .section_position
+                        .unwrap_or(i64::MAX)
+                        .cmp(&right.section_position.unwrap_or(i64::MAX)),
+                };
+                ordering.then_with(|| left.thread_id.to_string().cmp(&right.thread_id.to_string()))
+            });
+            if _params.sort_direction == codex_thread_store::SortDirection::Desc {
+                threads.reverse();
+            }
+            if let Some(cursor) = &_params.cursor {
+                let position = threads
+                    .iter()
+                    .position(|thread| thread.thread_id.to_string() == *cursor)
+                    .ok_or_else(|| ThreadStoreError::InvalidRequest {
+                        message: format!("unknown thread-list cursor {cursor}"),
+                    })?;
+                threads = threads.into_iter().skip(position + 1).collect();
+            }
+            let next_cursor = if threads.len() > _params.page_size && _params.page_size > 0 {
+                threads
+                    .get(_params.page_size - 1)
+                    .map(|thread| thread.thread_id.to_string())
+            } else {
+                None
+            };
+            threads.truncate(_params.page_size);
+            Ok(ThreadPage {
+                items: threads,
+                next_cursor,
             })
         })
     }

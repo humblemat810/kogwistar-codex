@@ -5,8 +5,8 @@
 The completed adapter slice contains 10 integration tests. `CODEX-06` adds an
 explicitly scoped 4-test thread batch, 3-test lifecycle batch, 3-test
 semantic-memory batch, and 4-test resume/recovery batch, for 24 tests total.
-New tests after this freeze require a reproduced regression or an explicit
-contract change.
+Three thread-discovery tests bring the total to 27. New tests after this
+freeze require a reproduced regression or an explicit contract change.
 
 | Selector | Result |
 |---|---|
@@ -34,8 +34,11 @@ contract change.
 | `tests/thread_store_contract.rs::explicit_resume_history_replaces_existing_items` | PASS |
 | `tests/thread_store_contract.rs::rollout_path_latest_context_and_revision_support_recovery` | PASS |
 | `tests/thread_store_contract.rs::resume_import_without_canonical_thread_fails_closed` | PASS |
+| `tests/thread_store_contract.rs::list_threads_sorts_paginates_and_filters_archives` | PASS |
+| `tests/thread_store_contract.rs::list_threads_applies_provider_cwd_and_search_filters` | PASS |
+| `tests/thread_store_contract.rs::list_threads_honors_spawn_and_attached_relationships` | PASS |
 
-Validation: `cargo test --all-targets` passed 24/24 on Linux with Rust
+Validation: `cargo test --all-targets` passed 27/27 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -53,7 +56,7 @@ passed all three steps for the current 24-test batch.
 | CODEX-03 | Implement pending-input `QueueStore`, including revision watch and atomic reorder | PASS: shared-clone operation lock only |
 | CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
-| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy history, metadata patch, lifecycle, process-local model IDs, canonical/explicit resume, latest context, rollout-path recovery PASS; pagination, list, and durable model IDs OPEN |
+| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy history, metadata patch, lifecycle, process-local model IDs, canonical/explicit resume, latest context, rollout-path recovery, filtered/paginated listing PASS; durable model IDs and remaining projection coverage OPEN |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | OPEN |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, and live Codex lexical-vector PASS; provider-backed embeddings and LLM-Wiki API integration OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | OPEN: parser and Agent governance not started; Agent Suite is optional orchestration only, not a storage prerequisite |
@@ -61,7 +64,7 @@ passed all three steps for the current 24-test batch.
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 24/24 passing. No full ADR phase is marked complete, and
+The frozen batches are 27/27 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
