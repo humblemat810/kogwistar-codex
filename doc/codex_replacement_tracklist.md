@@ -50,7 +50,8 @@ three steps for the preceding 14-test batch; run 49316973767 passed all three
 steps for the 20-test semantic-memory batch; run 49434764161 passed all three
 steps for the 20-test batch including the custom Codex binary; run 49475551303
 passed all three steps for the 24-test batch; run 49492284151 passed all three
-steps for the current 27-test batch.
+steps for the 27-test batch; run 49518682390 passed all three steps for the
+current 30-test batch.
 
 ## Integration Items
 
