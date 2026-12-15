@@ -7,8 +7,8 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, LoadThreadHistoryParams,
-    ReadThreadParams, ResumeThreadParams, ThreadMetadataPatch, ThreadStore, ThreadStoreError,
-    UpdateThreadMetadataParams,
+    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, RevertThreadParams,
+    ThreadMetadataPatch, ThreadStore, ThreadStoreError, UpdateThreadMetadataParams,
 };
 use kogwistar_codex::KogwistarThreadStore;
 use kogwistar_store::{GraphMutationStore, GraphProjectionRead, GraphScope, MetadataFilter};
@@ -204,21 +204,18 @@ async fn unimplemented_thread_operations_fail_closed() {
 
     let created = create_thread_params(thread);
     store.create_thread(created.clone()).await.unwrap();
-    let supplied_history = store
-        .resume_thread(ResumeThreadParams {
+    let revert = store
+        .revert_thread(RevertThreadParams {
             thread_id: thread,
-            rollout_path: None,
-            history: Some(Arc::new(Vec::new())),
-            history_revision: None,
-            include_archived: false,
-            metadata: created.metadata,
+            before_turn_id: "turn-1".to_owned(),
+            multi_agent_version: None,
         })
         .await
         .unwrap_err();
     assert!(matches!(
-        supplied_history,
+        revert,
         ThreadStoreError::Unsupported {
-            operation: "resume_with_supplied_history"
+            operation: "revert_thread"
         }
     ));
     let list_threads = store
@@ -449,4 +446,183 @@ async fn delete_tombstones_thread_items_and_lineage_edges_atomically() {
                 == Some("tombstoned")
         }));
     }
+}
+
+#[tokio::test]
+async fn canonical_resume_snapshot_refreshes_from_authoritative_history() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(300);
+    let created = create_thread_params(thread);
+    store.create_thread(created.clone()).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::DynamicToolsUpdated {
+                thread_id: thread,
+                tools: Vec::new(),
+            }],
+        })
+        .await
+        .unwrap();
+    let snapshot = store
+        .load_history(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::DynamicToolsUpdated {
+                thread_id: thread,
+                tools: Vec::new(),
+            }],
+        })
+        .await
+        .unwrap();
+
+    let resumed = store
+        .resume_thread(ResumeThreadParams {
+            thread_id: thread,
+            rollout_path: None,
+            history: Some(Arc::new(snapshot.items.clone())),
+            history_revision: snapshot.revision,
+            include_archived: false,
+            metadata: created.metadata,
+        })
+        .await
+        .unwrap();
+    assert_eq!(resumed.len(), 3);
+}
+
+#[tokio::test]
+async fn explicit_resume_history_replaces_existing_items() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(310);
+    let created = create_thread_params(thread);
+    store.create_thread(created.clone()).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::DynamicToolsUpdated {
+                thread_id: thread,
+                tools: Vec::new(),
+            }],
+        })
+        .await
+        .unwrap();
+
+    let resumed = store
+        .resume_thread(ResumeThreadParams {
+            thread_id: thread,
+            rollout_path: None,
+            history: Some(Arc::new(Vec::new())),
+            history_revision: None,
+            include_archived: false,
+            metadata: created.metadata,
+        })
+        .await
+        .unwrap();
+    assert!(resumed.is_empty());
+    let current = store
+        .load_history(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .unwrap();
+    assert!(current.items.is_empty());
+}
+
+#[tokio::test]
+async fn rollout_path_latest_context_and_revision_support_recovery() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(320);
+    let created = create_thread_params(thread);
+    store.create_thread(created.clone()).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::DynamicToolsUpdated {
+                thread_id: thread,
+                tools: Vec::new(),
+            }],
+        })
+        .await
+        .unwrap();
+    let rollout_path = std::path::PathBuf::from("rollouts/recovery.jsonl");
+    store
+        .resume_thread(ResumeThreadParams {
+            thread_id: thread,
+            rollout_path: Some(rollout_path.clone()),
+            history: None,
+            history_revision: None,
+            include_archived: false,
+            metadata: created.metadata,
+        })
+        .await
+        .unwrap();
+
+    let recovered = store
+        .read_thread_by_rollout_path(ReadThreadByRolloutPathParams {
+            rollout_path,
+            include_archived: false,
+            include_history: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(recovered.history.as_ref().unwrap().items.len(), 2);
+    let latest = store
+        .load_latest_model_context(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(latest.items.len(), 2);
+    let revision = latest.revision.unwrap();
+    assert!(
+        store
+            .is_model_context_current(
+                LoadThreadHistoryParams {
+                    thread_id: thread,
+                    include_archived: false,
+                },
+                revision,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .is_model_context_current(
+                LoadThreadHistoryParams {
+                    thread_id: thread,
+                    include_archived: false,
+                },
+                "stale".to_owned(),
+            )
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn resume_import_without_canonical_thread_fails_closed() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(330);
+    let created = create_thread_params(thread);
+    let error = store
+        .resume_thread(ResumeThreadParams {
+            thread_id: thread,
+            rollout_path: None,
+            history: Some(Arc::new(Vec::new())),
+            history_revision: None,
+            include_archived: false,
+            metadata: created.metadata,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ThreadStoreError::ThreadNotFound { .. }));
 }

@@ -19,7 +19,8 @@ compatibility layer and does not redefine Codex interfaces.
 - `KogwistarThreadStore` currently supports legacy thread creation, raw
   rollout append, resume/replay, history loading, and basic reads through
   Kogwistar thread nodes, item nodes, and lineage edges. Metadata patches,
-  archive/unarchive, and atomic lifecycle deletion are also covered. Its
+  archive/unarchive, atomic lifecycle deletion, canonical/explicit resume,
+  latest model context, and rollout-path recovery are also covered. Its
   remaining `ThreadStore` operations fail closed and are tracked as open work.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
