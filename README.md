@@ -21,8 +21,8 @@ compatibility layer and does not redefine Codex interfaces.
   Kogwistar thread nodes, item nodes, and lineage edges. Metadata patches,
   archive/unarchive, atomic lifecycle deletion, canonical/explicit resume,
   latest model context, rollout-path recovery, and filtered/paginated thread
-  discovery are also covered. Its remaining `ThreadStore` operations fail
-  closed and are tracked as open work.
+  discovery are also covered. Session model IDs are graph-persisted and cleaned
+  up on thread deletion. Remaining projection coverage is tracked as open work.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with

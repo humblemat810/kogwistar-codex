@@ -7,6 +7,7 @@ mod agent_graph_store;
 mod attachment_store;
 mod history_mcp;
 mod history_memory;
+mod model_id_store;
 mod queue_store;
 mod store;
 mod thread_store;
@@ -18,5 +19,6 @@ pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
+pub use model_id_store::KogwistarSessionModelIdStore;
 pub use queue_store::KogwistarQueueStore;
 pub use thread_store::KogwistarThreadStore;

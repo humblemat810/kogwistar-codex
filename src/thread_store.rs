@@ -9,7 +9,7 @@ use codex_protocol::protocol::{
     ThreadMemoryMode,
 };
 use codex_rollout::{RolloutItem, into_persisted_rollout_items};
-use codex_state::{MemoryModelIdStore, SessionModelIdStore};
+use codex_state::SessionModelIdStore;
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams,
     ListThreadsParams, LoadThreadHistoryParams, PersistContext, ReadThreadByRolloutPathParams,
@@ -21,6 +21,7 @@ use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::model_id_store::KogwistarSessionModelIdStore;
 use crate::store::{
     EDGES_TABLE, NODES_TABLE, is_tombstoned, metadata, mutation, read_records, scope,
 };
@@ -34,7 +35,7 @@ pub struct KogwistarThreadStore<S> {
     store: Arc<S>,
     scope: GraphScope,
     operation_lock: Arc<Mutex<()>>,
-    model_ids: Arc<MemoryModelIdStore>,
+    model_ids: Arc<KogwistarSessionModelIdStore<S>>,
 }
 
 impl<S> Clone for KogwistarThreadStore<S> {
@@ -50,11 +51,16 @@ impl<S> Clone for KogwistarThreadStore<S> {
 
 impl<S> KogwistarThreadStore<S> {
     pub fn new(store: Arc<S>, workspace_id: impl Into<String>) -> Self {
+        let workspace_id = workspace_id.into();
+        let model_ids = Arc::new(KogwistarSessionModelIdStore::new(
+            store.clone(),
+            workspace_id.clone(),
+        ));
         Self {
             store,
-            scope: scope(&workspace_id.into()),
+            scope: scope(&workspace_id),
             operation_lock: Arc::new(Mutex::new(())),
-            model_ids: Arc::new(MemoryModelIdStore::default()),
+            model_ids,
         }
     }
 }
@@ -799,6 +805,18 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
             let thread_record = self.thread_record(params.thread_id).await?;
             let thread_node_id = thread_record.id.clone();
             let item_records = self.thread_item_records(params.thread_id).await?;
+            let model_id_records =
+                read_records(self.store.as_ref(), &self.scope, NODES_TABLE, None)
+                    .await
+                    .map_err(internal_error)?
+                    .into_iter()
+                    .filter(|record| {
+                        !is_tombstoned(record)
+                            && record.metadata.get("codex_kind").and_then(Value::as_str)
+                                == Some("codex.session_model_id")
+                            && record.metadata.get("session_id").and_then(Value::as_str)
+                                == Some(params.thread_id.to_string().as_str())
+                    });
             let lineage_edges = read_records(self.store.as_ref(), &self.scope, EDGES_TABLE, None)
                 .await
                 .map_err(internal_error)?
@@ -810,7 +828,10 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                             == Some(thread_node_id.as_str())
                 });
             let mut mutations = Vec::new();
-            for mut record in std::iter::once(thread_record).chain(item_records) {
+            for mut record in std::iter::once(thread_record)
+                .chain(item_records)
+                .chain(model_id_records)
+            {
                 record.metadata.insert(
                     "lifecycle_status".to_owned(),
                     Value::String("tombstoned".to_owned()),
