@@ -46,12 +46,12 @@ steps for the current 20-test batch.
 | CODEX-03 | Implement pending-input `QueueStore`, including revision watch and atomic reorder | PASS: shared-clone operation lock only |
 | CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
-| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy history, metadata patch, archive/unarchive/delete PASS; pagination, list, and model IDs OPEN |
+| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy history, metadata patch, archive/unarchive/delete, process-local model IDs PASS; pagination, list, and durable model IDs OPEN |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | OPEN |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, and live Codex lexical-vector PASS; provider-backed embeddings and LLM-Wiki API integration OPEN |
-| CODEX-09 | Integrate kg-doc-parser and Kogwistar Agent through their external APIs | OPEN |
+| CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | OPEN: parser and Agent governance not started; Agent Suite is optional orchestration only, not a storage prerequisite |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
-| CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | OPEN |
+| CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
 The frozen batches are 20/20 passing. No full ADR phase is marked complete, and

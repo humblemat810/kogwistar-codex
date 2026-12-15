@@ -38,7 +38,13 @@ evidence. Never mark the full replacement complete from an adapter-only slice.
 
 ## Validation And Source Management
 
-Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and
-`cargo test --all-targets` for Rust changes. Keep Codex and Kogwistar
-dependency revisions pinned. On every push, inspect GitHub Actions and address
-failures rather than pushing and forgetting.
+Prefer focused unit and contract tests during implementation. Do not pay the
+full `codex-core-api` build cost for every adapter edit. Run targeted test
+targets first, then `cargo test --all-targets` and
+`cargo clippy --all-targets -- -D warnings` at a meaningful slice boundary.
+Reserve full Codex binary builds for integration milestones and treat them as
+pull-request-style verification gates after a batch of useful commits, not as
+the default inner-loop check. Always run `cargo fmt --check` before committing.
+
+Keep Codex and Kogwistar dependency revisions pinned. On every push, inspect
+GitHub Actions and address failures rather than pushing and forgetting.

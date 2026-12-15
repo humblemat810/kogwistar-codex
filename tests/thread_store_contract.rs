@@ -221,14 +221,29 @@ async fn unimplemented_thread_operations_fail_closed() {
             operation: "resume_with_supplied_history"
         }
     ));
-    let model_ids = match store.model_ids() {
-        Err(error) => error,
-        Ok(_) => panic!("model IDs must remain unsupported in this slice"),
-    };
+    let list_threads = store
+        .list_threads(codex_thread_store::ListThreadsParams {
+            included_thread_ids: None,
+            page_size: 1,
+            cursor: None,
+            sort_key: codex_thread_store::ThreadSortKey::CreatedAt,
+            sort_direction: codex_thread_store::SortDirection::Asc,
+            allowed_sources: Vec::new(),
+            model_providers: None,
+            cwd_filters: None,
+            section: None,
+            project_id: None,
+            archived: false,
+            search_term: None,
+            relation_filter: None,
+            use_state_db_only: false,
+        })
+        .await
+        .unwrap_err();
     assert!(matches!(
-        model_ids,
+        list_threads,
         ThreadStoreError::Unsupported {
-            operation: "model_ids"
+            operation: "list_threads"
         }
     ));
 }

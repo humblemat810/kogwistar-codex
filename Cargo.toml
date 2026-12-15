@@ -9,8 +9,12 @@ description = "Kogwistar-backed implementations of OpenAI Codex storage traits"
 [dependencies]
 base64 = "0.22"
 async-trait = "0.1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
 codex-agent-graph-store = { path = "vendor/openai-codex/codex-rs/agent-graph-store" }
 codex-attachment-store = { path = "vendor/openai-codex/codex-rs/attachment-store" }
+codex-core-api = { path = "vendor/openai-codex/codex-rs/core-api" }
 codex-protocol = { path = "vendor/openai-codex/codex-rs/protocol" }
 codex-rollout = { path = "vendor/openai-codex/codex-rs/rollout" }
 codex-state = { path = "vendor/openai-codex/codex-rs/state" }

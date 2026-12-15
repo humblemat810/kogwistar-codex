@@ -9,7 +9,7 @@ use codex_protocol::protocol::{
     ThreadMemoryMode,
 };
 use codex_rollout::{RolloutItem, into_persisted_rollout_items};
-use codex_state::SessionModelIdStore;
+use codex_state::{MemoryModelIdStore, SessionModelIdStore};
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams,
     ListThreadsParams, LoadThreadHistoryParams, PersistContext, ReadThreadByRolloutPathParams,
@@ -34,6 +34,7 @@ pub struct KogwistarThreadStore<S> {
     store: Arc<S>,
     scope: GraphScope,
     operation_lock: Arc<Mutex<()>>,
+    model_ids: Arc<MemoryModelIdStore>,
 }
 
 impl<S> Clone for KogwistarThreadStore<S> {
@@ -42,6 +43,7 @@ impl<S> Clone for KogwistarThreadStore<S> {
             store: Arc::clone(&self.store),
             scope: self.scope.clone(),
             operation_lock: Arc::clone(&self.operation_lock),
+            model_ids: Arc::clone(&self.model_ids),
         }
     }
 }
@@ -52,6 +54,7 @@ impl<S> KogwistarThreadStore<S> {
             store,
             scope: scope(&workspace_id.into()),
             operation_lock: Arc::new(Mutex::new(())),
+            model_ids: Arc::new(MemoryModelIdStore::default()),
         }
     }
 }
@@ -271,9 +274,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
     }
 
     fn model_ids(&self) -> ThreadStoreResult<Arc<dyn SessionModelIdStore>> {
-        Err(ThreadStoreError::Unsupported {
-            operation: "model_ids",
-        })
+        Ok(self.model_ids.clone())
     }
 
     fn create_thread(&self, params: CreateThreadParams) -> ThreadStoreFuture<'_, ()> {

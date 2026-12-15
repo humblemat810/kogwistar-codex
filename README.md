@@ -26,6 +26,11 @@ compatibility layer and does not redefine Codex interfaces.
   same path over MCP; the isolated live Codex experiment passes with
   deterministic lexical vectors. Provider-backed embeddings and LLM-Wiki API
   integration remain open.
+- `kogwistar_codex` is a custom ThreadManager binary that injects
+  `KogwistarThreadStore`, `KogwistarAgentGraphStore`, and
+  `KogwistarAttachmentStore` directly into Codex. Its real-turn experiment
+  returned 17 canonical history items at revision 15; see
+  [`doc/core_write_through_experiment.md`](doc/core_write_through_experiment.md).
 
 The verified backend is Kogwistar `InMemoryStore`. Thread history,
 `StateRuntime`, parser, memory, compaction, governed execution, PostgreSQL,
