@@ -7,6 +7,7 @@ mod agent_graph_store;
 mod attachment_store;
 mod history_mcp;
 mod history_memory;
+mod history_projection;
 mod model_id_store;
 mod queue_store;
 mod store;

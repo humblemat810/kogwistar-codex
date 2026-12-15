@@ -14,6 +14,7 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 codex-agent-graph-store = { path = "vendor/openai-codex/codex-rs/agent-graph-store" }
 codex-attachment-store = { path = "vendor/openai-codex/codex-rs/attachment-store" }
+codex-app-server-protocol = { path = "vendor/openai-codex/codex-rs/app-server-protocol" }
 codex-core-api = { path = "vendor/openai-codex/codex-rs/core-api" }
 codex-protocol = { path = "vendor/openai-codex/codex-rs/protocol" }
 codex-rollout = { path = "vendor/openai-codex/codex-rs/rollout" }

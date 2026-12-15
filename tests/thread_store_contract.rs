@@ -3,8 +3,13 @@ mod common;
 use std::sync::Arc;
 
 use chrono::{Duration, TimeZone};
+use codex_protocol::config_types::ModeKind;
+use codex_protocol::items::{TurnItem, UserMessageItem};
 use codex_protocol::models::ResponseItem;
-use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::protocol::{
+    ItemCompletedEvent, ItemStartedEvent, ThreadHistoryMode, TurnAbortReason, TurnAbortedEvent,
+    TurnCompleteEvent, TurnStartedEvent,
+};
 use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, ForkBoundary,
@@ -82,6 +87,183 @@ async fn create_append_resume_and_read_round_trip_raw_items() {
     assert_eq!(read.model_provider, "kogwistar-test-provider");
     assert_eq!(read.cwd, created.metadata.cwd.unwrap());
     assert_eq!(read.history.unwrap().items.len(), 2);
+}
+
+#[tokio::test]
+async fn turn_and_item_projection_paginates_and_preserves_lifecycle_metadata() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(600);
+    let mut created = create_thread_params(thread);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    let turn_one = "turn-one".to_owned();
+    let turn_two = "turn-two".to_owned();
+    let first_message = TurnItem::UserMessage(UserMessageItem {
+        id: "message-one".to_owned(),
+        client_id: None,
+        content: vec![codex_protocol::user_input::UserInput::Text {
+            text: "first".to_owned(),
+            text_elements: Vec::new(),
+        }],
+    });
+    let second_message = TurnItem::UserMessage(UserMessageItem {
+        id: "message-two".to_owned(),
+        client_id: None,
+        content: vec![codex_protocol::user_input::UserInput::Text {
+            text: "second".to_owned(),
+            text_elements: Vec::new(),
+        }],
+    });
+    let events = vec![
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::TurnStarted(TurnStartedEvent {
+                turn_attribution: None,
+                turn_id: turn_one.clone(),
+                client_turn_id: None,
+                root_turn_id: None,
+                trace_id: None,
+                started_at: Some(10),
+                model_context_window: None,
+                collaboration_mode_kind: ModeKind::Default,
+            }),
+            metadata: None,
+        },
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::ItemStarted(ItemStartedEvent {
+                thread_id: thread,
+                turn_id: turn_one.clone(),
+                item: first_message.clone(),
+                started_at_ms: 11_000,
+            }),
+            metadata: None,
+        },
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::ItemCompleted(ItemCompletedEvent {
+                thread_id: thread,
+                turn_id: turn_one.clone(),
+                item: first_message,
+                content_token_count: None,
+                started_at_ms: Some(11_000),
+                completed_at_ms: 12_000,
+            }),
+            metadata: None,
+        },
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: None,
+                turn_id: turn_one.clone(),
+                client_turn_id: None,
+                last_agent_message: None,
+                error: None,
+                started_at: Some(10),
+                completed_at: Some(12),
+                duration_ms: Some(2_000),
+                time_to_first_token_ms: None,
+            }),
+            metadata: None,
+        },
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::TurnStarted(TurnStartedEvent {
+                turn_attribution: None,
+                turn_id: turn_two.clone(),
+                client_turn_id: None,
+                root_turn_id: None,
+                trace_id: None,
+                started_at: Some(20),
+                model_context_window: None,
+                collaboration_mode_kind: ModeKind::Default,
+            }),
+            metadata: None,
+        },
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::ItemCompleted(ItemCompletedEvent {
+                thread_id: thread,
+                turn_id: turn_two.clone(),
+                item: second_message,
+                content_token_count: None,
+                started_at_ms: Some(21_000),
+                completed_at_ms: 22_000,
+            }),
+            metadata: None,
+        },
+        RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::TurnAborted(TurnAbortedEvent {
+                root_turn_id: None,
+                turn_id: Some(turn_two.clone()),
+                client_turn_id: None,
+                reason: TurnAbortReason::Interrupted,
+                error: None,
+                started_at: Some(20),
+                completed_at: Some(22),
+                duration_ms: Some(2_000),
+            }),
+            metadata: None,
+        },
+    ];
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: events,
+        })
+        .await
+        .unwrap();
+
+    let turns = store
+        .list_turns(codex_thread_store::ListTurnsParams {
+            thread_id: thread,
+            include_archived: false,
+            cursor: None,
+            page_size: 10,
+            sort_direction: codex_thread_store::SortDirection::Asc,
+            items_view: codex_thread_store::StoredTurnItemsView::Summary,
+        })
+        .await
+        .unwrap();
+    assert_eq!(turns.turns.len(), 2);
+    assert_eq!(
+        turns.turns[0].status,
+        codex_thread_store::StoredTurnStatus::Completed
+    );
+    assert_eq!(
+        turns.turns[1].status,
+        codex_thread_store::StoredTurnStatus::Interrupted
+    );
+    assert_eq!(turns.turns[0].items.len(), 1);
+    assert_eq!(turns.turns[0].items[0].item_id, "message-one");
+    assert_eq!(turns.turns[0].items[0].completed_at_ms, Some(12_000));
+    assert!(turns.items_revision.is_some());
+
+    let mut item_params = codex_thread_store::ListItemsParams {
+        item_ids: None,
+        thread_id: thread,
+        turn_id: None,
+        include_archived: false,
+        position: None,
+        page_size: 1,
+        sort_direction: codex_thread_store::SortDirection::Asc,
+        sort_key: codex_thread_store::ItemSortKey::CreatedAtOrdinal,
+        after_updated_at_ordinal: None,
+        before_updated_at_ordinal: None,
+    };
+    let first_items = store.list_items(item_params.clone()).await.unwrap();
+    assert_eq!(first_items.items.len(), 1);
+    assert_eq!(first_items.items[0].item_id, "message-one");
+    assert!(first_items.next_cursor.is_some());
+    item_params.position = Some(codex_thread_store::ListItemsPosition::Cursor(
+        first_items.next_cursor.unwrap(),
+    ));
+    let second_items = store.list_items(item_params).await.unwrap();
+    assert_eq!(second_items.items.len(), 1);
+    assert_eq!(second_items.items[0].item_id, "message-two");
+    assert!(String::from_utf8_lossy(&second_items.items[0].item_json).contains("message-two"));
+
+    let head = store.read_history_head(thread).await.unwrap();
+    assert_eq!(
+        head.turns_backwards_cursor.as_deref(),
+        Some(turn_two.as_str())
+    );
+    assert_eq!(head.items_backwards_cursor.as_deref(), Some("message-two"));
+    assert!(head.items_revision.is_some());
 }
 
 #[tokio::test]
@@ -378,15 +560,6 @@ async fn cloned_stores_preserve_atomic_append_order_and_missing_threads_fail() {
 async fn unimplemented_thread_operations_fail_closed() {
     let store = KogwistarThreadStore::new(backend(), "workspace-a");
     let thread = thread_id(130);
-    let mut paginated = create_thread_params(thread);
-    paginated.history_mode = ThreadHistoryMode::Paginated;
-    assert!(matches!(
-        store.create_thread(paginated).await.unwrap_err(),
-        ThreadStoreError::Unsupported {
-            operation: "paginated_threads"
-        }
-    ));
-
     let created = create_thread_params(thread);
     store.create_thread(created.clone()).await.unwrap();
     let revert = store

@@ -7271,6 +7271,7 @@ dependencies = [
  "chrono",
  "clap",
  "codex-agent-graph-store",
+ "codex-app-server-protocol",
  "codex-attachment-store",
  "codex-core-api",
  "codex-protocol",

@@ -16,13 +16,15 @@ compatibility layer and does not redefine Codex interfaces.
 - `KogwistarAttachmentStore` implements Codex `AttachmentStore` for persistent
   graph attachments, ephemeral inline content, metadata resolution, and
   missing-reference behavior.
-- `KogwistarThreadStore` currently supports legacy thread creation, raw
+- `KogwistarThreadStore` currently supports legacy and paginated thread creation, raw
   rollout append, resume/replay, history loading, and basic reads through
   Kogwistar thread nodes, item nodes, and lineage edges. Metadata patches,
   archive/unarchive, atomic lifecycle deletion, canonical/explicit resume,
   latest model context, rollout-path recovery, and filtered/paginated thread
   discovery are also covered. Session model IDs are graph-persisted and cleaned
-  up on thread deletion. Remaining projection coverage is tracked as open work.
+  up on thread deletion. Turn/item pagination, lifecycle projection, and
+  history-head cursors are covered too. Original-history reads, revert, and
+  fork preparation remain open.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with

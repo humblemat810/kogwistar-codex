@@ -5,17 +5,17 @@ use chrono::{DateTime, Utc};
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::{
-    AskForApproval, SessionContextWindow, SessionMeta, SessionMetaLine, ThreadHistoryMode,
-    ThreadMemoryMode,
+    AskForApproval, SessionContextWindow, SessionMeta, SessionMetaLine, ThreadMemoryMode,
 };
 use codex_rollout::{RolloutItem, into_persisted_rollout_items};
 use codex_state::SessionModelIdStore;
 use codex_thread_store::{
-    AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams,
-    ListThreadsParams, LoadThreadHistoryParams, PersistContext, ReadThreadByRolloutPathParams,
-    ReadThreadParams, ResumeThreadParams, StoredModelContext, StoredThread, StoredThreadHistory,
-    ThreadMetadataPatch, ThreadPage, ThreadStore, ThreadStoreError, ThreadStoreFuture,
-    ThreadStoreResult, UpdateThreadMetadataParams,
+    AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams, ItemPage,
+    ListItemsParams, ListThreadsParams, ListTurnsParams, LoadThreadHistoryParams, PersistContext,
+    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, StoredModelContext,
+    StoredThread, StoredThreadHistory, ThreadHistoryHead, ThreadMetadataPatch, ThreadPage,
+    ThreadStore, ThreadStoreError, ThreadStoreFuture, ThreadStoreResult, TurnPage,
+    UpdateThreadMetadataParams,
 };
 use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope, StoreError};
 use serde_json::{Value, json};
@@ -285,11 +285,6 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
 
     fn create_thread(&self, params: CreateThreadParams) -> ThreadStoreFuture<'_, ()> {
         Box::pin(async move {
-            if params.history_mode != ThreadHistoryMode::Legacy {
-                return Err(ThreadStoreError::Unsupported {
-                    operation: "paginated_threads",
-                });
-            }
             let _guard = self.operation_lock.lock().await;
             match self.thread_record(params.thread_id).await {
                 Ok(_) => {
@@ -722,6 +717,51 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                 items: threads,
                 next_cursor,
             })
+        })
+    }
+
+    fn list_turns(&self, params: ListTurnsParams) -> ThreadStoreFuture<'_, TurnPage> {
+        Box::pin(async move {
+            let history = self
+                .stored_history(LoadThreadHistoryParams {
+                    thread_id: params.thread_id,
+                    include_archived: params.include_archived,
+                })
+                .await?;
+            Ok(crate::history_projection::list_turns(
+                &history.items,
+                params,
+                history.revision.unwrap_or_default(),
+            ))
+        })
+    }
+
+    fn list_items(&self, params: ListItemsParams) -> ThreadStoreFuture<'_, ItemPage> {
+        Box::pin(async move {
+            let history = self
+                .stored_history(LoadThreadHistoryParams {
+                    thread_id: params.thread_id,
+                    include_archived: params.include_archived,
+                })
+                .await?;
+            Ok(crate::history_projection::list_items(
+                &history.items,
+                params,
+            ))
+        })
+    }
+
+    fn read_history_head(&self, thread_id: ThreadId) -> ThreadStoreFuture<'_, ThreadHistoryHead> {
+        Box::pin(async move {
+            let history = self
+                .stored_history(LoadThreadHistoryParams {
+                    thread_id,
+                    include_archived: true,
+                })
+                .await?;
+            let mut head = crate::history_projection::history_head(&history.items);
+            head.items_revision = history.revision;
+            Ok(head)
         })
     }
 
