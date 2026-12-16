@@ -22,6 +22,39 @@ use kogwistar_store::{GraphMutationStore, GraphProjectionRead, GraphScope, Metad
 
 use common::{backend, create_thread_params, thread_id};
 
+fn started_turn(_thread_id: codex_protocol::ThreadId, turn_id: &str) -> RolloutItem {
+    RolloutItem::EventMsg {
+        event: codex_protocol::protocol::EventMsg::TurnStarted(TurnStartedEvent {
+            turn_attribution: None,
+            turn_id: turn_id.to_owned(),
+            client_turn_id: None,
+            root_turn_id: None,
+            trace_id: None,
+            started_at: Some(10),
+            model_context_window: None,
+            collaboration_mode_kind: ModeKind::Default,
+        }),
+        metadata: None,
+    }
+}
+
+fn completed_turn(turn_id: &str) -> RolloutItem {
+    RolloutItem::EventMsg {
+        event: codex_protocol::protocol::EventMsg::TurnComplete(TurnCompleteEvent {
+            root_turn_id: None,
+            turn_id: turn_id.to_owned(),
+            client_turn_id: None,
+            last_agent_message: None,
+            error: None,
+            started_at: Some(10),
+            completed_at: Some(12),
+            duration_ms: Some(2_000),
+            time_to_first_token_ms: None,
+        }),
+        metadata: None,
+    }
+}
+
 #[tokio::test]
 async fn create_append_resume_and_read_round_trip_raw_items() {
     let store = KogwistarThreadStore::new(backend(), "workspace-a");
@@ -451,6 +484,204 @@ async fn original_history_rejects_invalid_roots_positions_and_archived_threads()
     assert!(matches!(
         store
             .read_original_history(thread, OriginalHistoryRequest::Tail)
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+}
+
+#[tokio::test]
+async fn prepare_fork_freezes_latest_and_turn_boundaries() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let source = thread_id(620);
+    let mut created = create_thread_params(source);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: source,
+            items: vec![
+                started_turn(source, "turn-one"),
+                completed_turn("turn-one"),
+                started_turn(source, "turn-two"),
+                completed_turn("turn-two"),
+            ],
+        })
+        .await
+        .unwrap();
+
+    let latest = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    assert_eq!(latest.source_thread_id, source);
+    assert_eq!(latest.model_context.len(), 5);
+    let latest_base = latest.history_base.unwrap();
+    assert_eq!(latest_base.end_ordinal_exclusive, 5);
+
+    for boundary in [
+        ForkBoundary::ThroughTurn("turn-one".to_owned()),
+        ForkBoundary::BeforeTurn("turn-two".to_owned()),
+    ] {
+        let prepared = store
+            .prepare_fork(PrepareForkParams {
+                thread_id: source,
+                boundary,
+            })
+            .await
+            .unwrap();
+        assert_eq!(prepared.history_base.unwrap().end_ordinal_exclusive, 3);
+        assert_eq!(prepared.model_context.len(), 3);
+    }
+    let before_first = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::BeforeTurn("turn-one".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert!(before_first.history_base.is_none());
+    assert_eq!(before_first.model_context.len(), 1);
+    assert!(matches!(
+        before_first.model_context.first(),
+        Some(RolloutItem::SessionMeta(_))
+    ));
+
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: source,
+            items: vec![started_turn(source, "turn-three")],
+        })
+        .await
+        .unwrap();
+    assert_eq!(latest.model_context.len(), 5);
+    assert_eq!(latest_base.end_ordinal_exclusive, 5);
+    let current_end = store
+        .read_original_history(source, OriginalHistoryRequest::Tail)
+        .await
+        .unwrap()
+        .end;
+    assert_eq!(current_end.end_ordinal_exclusive, 6);
+
+    let child = thread_id(621);
+    let mut child_params = create_thread_params(child);
+    child_params.history_mode = ThreadHistoryMode::Paginated;
+    child_params.forked_from_id = Some(source);
+    child_params.history_base = latest.history_base;
+    store.create_thread(child_params).await.unwrap();
+
+    let stale_child = thread_id(622);
+    let mut stale_params = create_thread_params(stale_child);
+    stale_params.history_mode = ThreadHistoryMode::Paginated;
+    stale_params.forked_from_id = Some(source);
+    stale_params.history_base = Some(codex_protocol::protocol::HistoryPosition {
+        end_byte_offset: latest_base.end_byte_offset + 1,
+        ..latest_base
+    });
+    assert!(matches!(
+        store.create_thread(stale_params).await.err().unwrap(),
+        ThreadStoreError::InvalidRequest { .. }
+    ));
+}
+
+#[tokio::test]
+async fn prepare_fork_rejects_invalid_sources_and_revalidates_deleted_source() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let legacy = thread_id(623);
+    store
+        .create_thread(create_thread_params(legacy))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .prepare_fork(PrepareForkParams {
+                thread_id: legacy,
+                boundary: ForkBoundary::Latest,
+            })
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::Unsupported { .. }
+    ));
+
+    let source = thread_id(624);
+    let mut created = create_thread_params(source);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: source,
+            items: vec![started_turn(source, "open-turn")],
+        })
+        .await
+        .unwrap();
+    for boundary in [
+        ForkBoundary::ThroughTurn("open-turn".to_owned()),
+        ForkBoundary::ThroughTurn("missing".to_owned()),
+        ForkBoundary::BeforeTurn("missing".to_owned()),
+    ] {
+        assert!(matches!(
+            store
+                .prepare_fork(PrepareForkParams {
+                    thread_id: source,
+                    boundary,
+                })
+                .await
+                .err()
+                .unwrap(),
+            ThreadStoreError::InvalidRequest { .. }
+        ));
+    }
+    let before_open = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::BeforeTurn("open-turn".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert!(before_open.history_base.is_none());
+
+    let prepared = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    store
+        .delete_thread(DeleteThreadParams { thread_id: source })
+        .await
+        .unwrap();
+    let child = thread_id(625);
+    let mut child_params = create_thread_params(child);
+    child_params.history_mode = ThreadHistoryMode::Paginated;
+    child_params.forked_from_id = Some(source);
+    child_params.history_base = prepared.history_base;
+    assert!(matches!(
+        store.create_thread(child_params).await.err().unwrap(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+
+    let archived = thread_id(626);
+    let mut archived_params = create_thread_params(archived);
+    archived_params.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(archived_params).await.unwrap();
+    store
+        .archive_thread(ArchiveThreadParams {
+            thread_id: archived,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .prepare_fork(PrepareForkParams {
+                thread_id: archived,
+                boundary: ForkBoundary::Latest,
+            })
             .await
             .err()
             .unwrap(),

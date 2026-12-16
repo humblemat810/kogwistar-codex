@@ -13,10 +13,11 @@ use codex_state::SessionModelIdStore;
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams, ItemPage,
     ListItemsParams, ListThreadsParams, ListTurnsParams, LoadThreadHistoryParams,
-    OriginalHistoryRead, OriginalHistoryRequest, PersistContext, ReadThreadByRolloutPathParams,
-    ReadThreadParams, ResumeThreadParams, StoredModelContext, StoredThread, StoredThreadHistory,
-    ThreadHistoryHead, ThreadMetadataPatch, ThreadPage, ThreadStore, ThreadStoreError,
-    ThreadStoreFuture, ThreadStoreResult, TurnPage, UpdateThreadMetadataParams,
+    OriginalHistoryRead, OriginalHistoryRequest, PersistContext, PrepareForkParams, PreparedFork,
+    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, StoredModelContext,
+    StoredThread, StoredThreadHistory, ThreadHistoryHead, ThreadMetadataPatch, ThreadPage,
+    ThreadStore, ThreadStoreError, ThreadStoreFuture, ThreadStoreResult, TurnPage,
+    UpdateThreadMetadataParams,
 };
 use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope, StoreError};
 use serde_json::{Value, json};
@@ -296,6 +297,21 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                 Err(ThreadStoreError::ThreadNotFound { .. }) => {}
                 Err(error) => return Err(error),
             }
+            if let Some(history_base) = params.history_base {
+                if params.history_mode != ThreadHistoryMode::Paginated
+                    || params.forked_from_id != Some(history_base.thread_id)
+                {
+                    return Err(ThreadStoreError::InvalidRequest {
+                        message: "history_base requires a matching paginated fork source"
+                            .to_owned(),
+                    });
+                }
+                self.read_original_history(
+                    history_base.thread_id,
+                    OriginalHistoryRequest::After(history_base),
+                )
+                .await?;
+            }
             let timestamp = Utc::now();
             let session_meta = session_meta_from_create(&params, timestamp);
             let thread_record = GraphRecord {
@@ -529,17 +545,30 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                 })
                 .await?;
             let created = self.create_params(thread_id).await?;
-            if created.history_mode != ThreadHistoryMode::Paginated
-                || created.history_base.is_some()
-                || created.forked_from_id.is_some()
-                || created.parent_thread_id.is_some()
-                || created.subagent_history_start_ordinal.is_some()
-            {
+            if !is_paginated_root(&created) {
                 return Err(ThreadStoreError::Unsupported {
                     operation: "original_history_requires_paginated_root",
                 });
             }
             crate::original_history::read(thread_id, &history.items, request)
+        })
+    }
+
+    fn prepare_fork(&self, params: PrepareForkParams) -> ThreadStoreFuture<'_, PreparedFork> {
+        Box::pin(async move {
+            let history = self
+                .stored_history(LoadThreadHistoryParams {
+                    thread_id: params.thread_id,
+                    include_archived: false,
+                })
+                .await?;
+            let created = self.create_params(params.thread_id).await?;
+            if !is_paginated_root(&created) {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "prepare_fork",
+                });
+            }
+            crate::fork_preparation::prepare(params.thread_id, &history.items, params.boundary)
         })
     }
 
@@ -952,6 +981,14 @@ fn session_meta_from_create(params: &CreateThreadParams, timestamp: DateTime<Utc
         context_window: Some(SessionContextWindow::new(params.initial_window_id.clone())),
         ..SessionMeta::default()
     }
+}
+
+fn is_paginated_root(params: &CreateThreadParams) -> bool {
+    params.history_mode == ThreadHistoryMode::Paginated
+        && params.history_base.is_none()
+        && params.forked_from_id.is_none()
+        && params.parent_thread_id.is_none()
+        && params.subagent_history_start_ordinal.is_none()
 }
 
 fn thread_item_record(

@@ -23,8 +23,9 @@ compatibility layer and does not redefine Codex interfaces.
   latest model context, rollout-path recovery, and filtered/paginated thread
   discovery are also covered. Session model IDs are graph-persisted and cleaned
   up on thread deletion. Turn/item pagination, lifecycle projection,
-  history-head cursors, and fixed original-history ranges are covered too.
-  Revert and fork preparation remain open.
+  history-head cursors, fixed original-history ranges, and root fork snapshots
+  with source revalidation are covered too. Revert, inherited-lineage fork
+  expansion, and compaction-preview recovery remain open.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with

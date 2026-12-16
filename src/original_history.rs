@@ -49,7 +49,7 @@ fn read_between(
     })
 }
 
-fn history_positions(
+pub(crate) fn history_positions(
     thread_id: ThreadId,
     history: &[RolloutItem],
 ) -> ThreadStoreResult<Vec<HistoryPosition>> {

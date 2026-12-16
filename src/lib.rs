@@ -5,6 +5,7 @@
 
 mod agent_graph_store;
 mod attachment_store;
+mod fork_preparation;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
