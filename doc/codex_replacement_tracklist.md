@@ -69,8 +69,8 @@ steps for the 20-test batch including the custom Codex binary; run 49475551303
 passed all three steps for the 24-test batch; run 49492284151 passed all three
 steps for the 27-test batch; runs 49518682390 and 49521044475 passed all three
 steps for the 30-test batch; run 49663091294 passed all three steps for the
-31-test batch; run 49757560794 passed all three steps for the current 33-test
-batch.
+31-test batch; run 49757560794 passed all three steps for the 33-test batch;
+run 49915303603 passed all three steps for the current 35-test batch.
 
 ## Integration Items
 
