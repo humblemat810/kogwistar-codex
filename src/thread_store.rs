@@ -5,17 +5,18 @@ use chrono::{DateTime, Utc};
 use codex_protocol::ThreadId;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::{
-    AskForApproval, SessionContextWindow, SessionMeta, SessionMetaLine, ThreadMemoryMode,
+    AskForApproval, SessionContextWindow, SessionMeta, SessionMetaLine, ThreadHistoryMode,
+    ThreadMemoryMode,
 };
 use codex_rollout::{RolloutItem, into_persisted_rollout_items};
 use codex_state::SessionModelIdStore;
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams, ItemPage,
-    ListItemsParams, ListThreadsParams, ListTurnsParams, LoadThreadHistoryParams, PersistContext,
-    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, StoredModelContext,
-    StoredThread, StoredThreadHistory, ThreadHistoryHead, ThreadMetadataPatch, ThreadPage,
-    ThreadStore, ThreadStoreError, ThreadStoreFuture, ThreadStoreResult, TurnPage,
-    UpdateThreadMetadataParams,
+    ListItemsParams, ListThreadsParams, ListTurnsParams, LoadThreadHistoryParams,
+    OriginalHistoryRead, OriginalHistoryRequest, PersistContext, ReadThreadByRolloutPathParams,
+    ReadThreadParams, ResumeThreadParams, StoredModelContext, StoredThread, StoredThreadHistory,
+    ThreadHistoryHead, ThreadMetadataPatch, ThreadPage, ThreadStore, ThreadStoreError,
+    ThreadStoreFuture, ThreadStoreResult, TurnPage, UpdateThreadMetadataParams,
 };
 use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope, StoreError};
 use serde_json::{Value, json};
@@ -512,6 +513,33 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
         Box::pin(async move {
             let record = self.thread_record(params.thread_id).await?;
             Ok(integer_metadata(&record, "revision").to_string() == revision)
+        })
+    }
+
+    fn read_original_history(
+        &self,
+        thread_id: ThreadId,
+        request: OriginalHistoryRequest,
+    ) -> ThreadStoreFuture<'_, OriginalHistoryRead> {
+        Box::pin(async move {
+            let history = self
+                .stored_history(LoadThreadHistoryParams {
+                    thread_id,
+                    include_archived: false,
+                })
+                .await?;
+            let created = self.create_params(thread_id).await?;
+            if created.history_mode != ThreadHistoryMode::Paginated
+                || created.history_base.is_some()
+                || created.forked_from_id.is_some()
+                || created.parent_thread_id.is_some()
+                || created.subagent_history_start_ordinal.is_some()
+            {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "original_history_requires_paginated_root",
+                });
+            }
+            crate::original_history::read(thread_id, &history.items, request)
         })
     }
 

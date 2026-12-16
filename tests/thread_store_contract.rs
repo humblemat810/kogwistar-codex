@@ -13,9 +13,9 @@ use codex_protocol::protocol::{
 use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, ForkBoundary,
-    LoadThreadHistoryParams, PrepareForkParams, ReadThreadByRolloutPathParams, ReadThreadParams,
-    ResumeThreadParams, RevertThreadParams, ThreadMetadataPatch, ThreadStore, ThreadStoreError,
-    UpdateThreadMetadataParams,
+    LoadThreadHistoryParams, OriginalHistoryRequest, PrepareForkParams,
+    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, RevertThreadParams,
+    ThreadMetadataPatch, ThreadStore, ThreadStoreError, UpdateThreadMetadataParams,
 };
 use kogwistar_codex::KogwistarThreadStore;
 use kogwistar_store::{GraphMutationStore, GraphProjectionRead, GraphScope, MetadataFilter};
@@ -264,6 +264,198 @@ async fn turn_and_item_projection_paginates_and_preserves_lifecycle_metadata() {
     );
     assert_eq!(head.items_backwards_cursor.as_deref(), Some("message-two"));
     assert!(head.items_revision.is_some());
+}
+
+#[tokio::test]
+async fn original_history_tail_after_and_range_freeze_fixed_positions() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(610);
+    let mut created = create_thread_params(thread);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    let turn_item = |turn_id: &str| RolloutItem::EventMsg {
+        event: codex_protocol::protocol::EventMsg::TurnStarted(TurnStartedEvent {
+            turn_attribution: None,
+            turn_id: turn_id.to_owned(),
+            client_turn_id: None,
+            root_turn_id: None,
+            trace_id: None,
+            started_at: Some(10),
+            model_context_window: None,
+            collaboration_mode_kind: ModeKind::Default,
+        }),
+        metadata: None,
+    };
+
+    let start = store
+        .read_original_history(thread, OriginalHistoryRequest::Tail)
+        .await
+        .unwrap()
+        .end;
+    assert_eq!(start.thread_id, thread);
+    assert_eq!(start.end_ordinal_exclusive, 1);
+    assert!(start.end_byte_offset > 0);
+
+    let first = turn_item("turn-one");
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![first.clone()],
+        })
+        .await
+        .unwrap();
+    let after = store
+        .read_original_history(thread, OriginalHistoryRequest::After(start))
+        .await
+        .unwrap();
+    assert_eq!(after.items.len(), 1);
+    assert_eq!(after.items[0].end, after.end);
+    assert_eq!(after.end.end_ordinal_exclusive, 2);
+    assert!(after.end.end_byte_offset > start.end_byte_offset);
+    assert_eq!(
+        serde_json::to_value(&after.items[0].item).unwrap(),
+        serde_json::to_value(&first).unwrap()
+    );
+
+    let cutoff = after.end;
+    let second = turn_item("turn-two");
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![second.clone()],
+        })
+        .await
+        .unwrap();
+    let bounded = store
+        .read_original_history(thread, OriginalHistoryRequest::Range { start, end: cutoff })
+        .await
+        .unwrap();
+    assert_eq!(bounded.end, cutoff);
+    assert_eq!(bounded.items.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&bounded.items[0].item).unwrap(),
+        serde_json::to_value(&first).unwrap()
+    );
+
+    let suffix = store
+        .read_original_history(thread, OriginalHistoryRequest::After(cutoff))
+        .await
+        .unwrap();
+    assert_eq!(suffix.items.len(), 1);
+    assert_eq!(suffix.items[0].end, suffix.end);
+    assert_eq!(
+        serde_json::to_value(&suffix.items[0].item).unwrap(),
+        serde_json::to_value(&second).unwrap()
+    );
+    let tail = store
+        .read_original_history(thread, OriginalHistoryRequest::Tail)
+        .await
+        .unwrap();
+    assert!(tail.items.is_empty());
+    assert_eq!(tail.end, suffix.end);
+}
+
+#[tokio::test]
+async fn original_history_rejects_invalid_roots_positions_and_archived_threads() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let legacy = thread_id(611);
+    store
+        .create_thread(create_thread_params(legacy))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .read_original_history(legacy, OriginalHistoryRequest::Tail)
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::Unsupported { .. }
+    ));
+
+    let forked = thread_id(612);
+    let mut forked_params = create_thread_params(forked);
+    forked_params.history_mode = ThreadHistoryMode::Paginated;
+    forked_params.forked_from_id = Some(thread_id(613));
+    store.create_thread(forked_params).await.unwrap();
+    assert!(matches!(
+        store
+            .read_original_history(forked, OriginalHistoryRequest::Tail)
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::Unsupported { .. }
+    ));
+
+    let thread = thread_id(614);
+    let mut created = create_thread_params(thread);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    let start = store
+        .read_original_history(thread, OriginalHistoryRequest::Tail)
+        .await
+        .unwrap()
+        .end;
+    let wrong_thread = codex_protocol::protocol::HistoryPosition {
+        thread_id: thread_id(615),
+        ..start
+    };
+    let wrong_ordinal = codex_protocol::protocol::HistoryPosition {
+        end_ordinal_exclusive: start.end_ordinal_exclusive + 1,
+        ..start
+    };
+    let wrong_offset = codex_protocol::protocol::HistoryPosition {
+        end_byte_offset: start.end_byte_offset + 1,
+        ..start
+    };
+    for position in [wrong_thread, wrong_ordinal, wrong_offset] {
+        assert!(matches!(
+            store
+                .read_original_history(thread, OriginalHistoryRequest::After(position))
+                .await
+                .err()
+                .unwrap(),
+            ThreadStoreError::InvalidRequest { .. }
+        ));
+    }
+    assert!(matches!(
+        store
+            .read_original_history(
+                thread,
+                OriginalHistoryRequest::Range {
+                    start,
+                    end: codex_protocol::protocol::HistoryPosition {
+                        end_ordinal_exclusive: 0,
+                        end_byte_offset: 0,
+                        ..start
+                    },
+                },
+            )
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::InvalidRequest { .. }
+    ));
+    assert!(matches!(
+        store
+            .read_original_history(thread_id(616), OriginalHistoryRequest::Tail)
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+
+    store
+        .archive_thread(ArchiveThreadParams { thread_id: thread })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .read_original_history(thread, OriginalHistoryRequest::Tail)
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
 }
 
 #[tokio::test]

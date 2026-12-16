@@ -9,6 +9,7 @@ mod history_mcp;
 mod history_memory;
 mod history_projection;
 mod model_id_store;
+mod original_history;
 mod queue_store;
 mod store;
 mod thread_store;
