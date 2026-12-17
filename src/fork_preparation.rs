@@ -2,23 +2,28 @@ use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 use codex_protocol::items::TurnItem;
-use codex_protocol::protocol::{EventMsg, user_message_preview};
+use codex_protocol::protocol::{EventMsg, HistoryPosition, user_message_preview};
 use codex_rollout::{ModelContextScan, ModelContextScanProgress, RolloutItem};
 use codex_thread_store::{ForkBoundary, PreparedFork, ThreadStoreError, ThreadStoreResult};
 
+pub(crate) struct ForkHistorySegment {
+    pub rollout_id: ThreadId,
+    pub items: Vec<RolloutItem>,
+}
+
 pub(crate) fn prepare(
     thread_id: ThreadId,
-    history: &[RolloutItem],
+    segments: &[ForkHistorySegment],
     boundary: ForkBoundary,
 ) -> ThreadStoreResult<PreparedFork> {
-    let positions = crate::original_history::history_positions(thread_id, history)?;
+    let (history, history_bases) = flatten_segments(segments)?;
     let cutoff = match boundary {
         ForkBoundary::Latest => history.len(),
-        ForkBoundary::ThroughTurn(turn_id) => through_turn(history, &turn_id)?,
-        ForkBoundary::BeforeTurn(turn_id) => before_turn(history, &turn_id)?,
+        ForkBoundary::ThroughTurn(turn_id) => through_turn(&history, &turn_id)?,
+        ForkBoundary::BeforeTurn(turn_id) => before_turn(&history, &turn_id)?,
     };
-    let history_base = (cutoff > 1).then(|| positions[cutoff]);
-    let model_context = model_context(history, cutoff)?;
+    let history_base = history_bases[cutoff];
+    let model_context = model_context(&history, cutoff)?;
     let preview_before_compaction = if history_base.is_some()
         && matches!(
             model_context.as_slice(),
@@ -32,6 +37,37 @@ pub(crate) fn prepare(
         PreparedFork::with_source_revalidation(thread_id, history_base, Arc::new(model_context));
     fork.preview_before_compaction = preview_before_compaction;
     Ok(fork)
+}
+
+fn flatten_segments(
+    segments: &[ForkHistorySegment],
+) -> ThreadStoreResult<(Vec<RolloutItem>, Vec<Option<HistoryPosition>>)> {
+    let Some(source) = segments.last() else {
+        return Err(ThreadStoreError::Internal {
+            message: "fork lineage has no segments".to_owned(),
+        });
+    };
+    let Some(RolloutItem::SessionMeta(session_meta)) = source.items.first() else {
+        return Err(ThreadStoreError::Internal {
+            message: "fork source has no session header".to_owned(),
+        });
+    };
+    let mut history = vec![RolloutItem::SessionMeta(session_meta.clone())];
+    let mut history_bases = vec![None, None];
+    for segment in segments {
+        if !matches!(segment.items.first(), Some(RolloutItem::SessionMeta(_))) {
+            return Err(ThreadStoreError::Internal {
+                message: format!("fork segment {} has no session header", segment.rollout_id),
+            });
+        }
+        let positions =
+            crate::original_history::history_positions(segment.rollout_id, &segment.items)?;
+        for (local_index, item) in segment.items.iter().enumerate().skip(1) {
+            history.push(item.clone());
+            history_bases.push(Some(positions[local_index + 1]));
+        }
+    }
+    Ok((history, history_bases))
 }
 
 fn through_turn(history: &[RolloutItem], turn_id: &str) -> ThreadStoreResult<usize> {

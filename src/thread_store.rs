@@ -142,6 +142,56 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
             .collect()
     }
 
+    async fn fork_history_segments(
+        &self,
+        thread_id: ThreadId,
+    ) -> ThreadStoreResult<Vec<crate::fork_preparation::ForkHistorySegment>> {
+        let mut segments = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = thread_id;
+        let mut cutoff = None;
+        loop {
+            if !visited.insert(current) {
+                return Err(ThreadStoreError::InvalidRequest {
+                    message: format!("paginated history lineage contains a cycle at {current}"),
+                });
+            }
+            let history = self
+                .stored_history(LoadThreadHistoryParams {
+                    thread_id: current,
+                    include_archived: !segments.is_empty(),
+                })
+                .await?;
+            let created = self.create_params(current).await?;
+            if created.history_mode != ThreadHistoryMode::Paginated
+                || created.parent_thread_id.is_some()
+                || created.subagent_history_start_ordinal.is_some()
+            {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "prepare_fork",
+                });
+            }
+            let positions = crate::original_history::history_positions(current, &history.items)?;
+            let cutoff_index = match cutoff {
+                Some(position) => crate::original_history::position_index(position, &positions)?,
+                None => history.items.len(),
+            };
+            let next_base = created.history_base;
+            segments.push(crate::fork_preparation::ForkHistorySegment {
+                rollout_id: current,
+                items: history.items[..cutoff_index].to_vec(),
+            });
+            if let Some(base) = next_base {
+                cutoff = Some(base);
+                current = base.thread_id;
+            } else {
+                break;
+            }
+        }
+        segments.reverse();
+        Ok(segments)
+    }
+
     async fn stored_history(
         &self,
         params: LoadThreadHistoryParams,
@@ -298,21 +348,32 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                 Err(error) => return Err(error),
             }
             if let Some(history_base) = params.history_base {
-                if params.history_mode != ThreadHistoryMode::Paginated
-                    || params.forked_from_id != Some(history_base.thread_id)
-                {
+                let Some(source_thread_id) = params.forked_from_id else {
                     return Err(ThreadStoreError::InvalidRequest {
                         message: "history_base requires a matching paginated fork source"
                             .to_owned(),
                     });
+                };
+                if params.history_mode != ThreadHistoryMode::Paginated {
+                    return Err(ThreadStoreError::InvalidRequest {
+                        message: "history_base requires a paginated fork".to_owned(),
+                    });
                 }
-                self.read_original_history(
-                    history_base.thread_id,
-                    OriginalHistoryRequest::After(history_base),
-                )
-                .await?;
+                let segments = self.fork_history_segments(source_thread_id).await?;
+                let segment = segments
+                    .iter()
+                    .find(|segment| segment.rollout_id == history_base.thread_id)
+                    .ok_or_else(|| ThreadStoreError::InvalidRequest {
+                        message: "history_base is outside the fork source lineage".to_owned(),
+                    })?;
+                let positions =
+                    crate::original_history::history_positions(segment.rollout_id, &segment.items)?;
+                crate::original_history::position_index(history_base, &positions)?;
             }
             let timestamp = Utc::now();
+            let session_ordinal = params
+                .history_base
+                .map_or(0, |base| base.end_ordinal_exclusive);
             let session_meta = session_meta_from_create(&params, timestamp);
             let thread_record = GraphRecord {
                 id: thread_record_id(params.thread_id),
@@ -336,7 +397,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                     &self.scope,
                     "node",
                     "REPLACE",
-                    thread_item_record(params.thread_id, 0, &meta_item)?,
+                    thread_item_record(params.thread_id, session_ordinal, &meta_item)?,
                 ),
             ];
             if let Some(parent_thread_id) = params.parent_thread_id {
@@ -453,7 +514,13 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                     &mut persisted,
                 );
             }
-            let first_ordinal = history.len() as u64;
+            let first_ordinal = created
+                .history_base
+                .map_or(0, |base| base.end_ordinal_exclusive)
+                .checked_add(history.len() as u64)
+                .ok_or_else(|| ThreadStoreError::Internal {
+                    message: "thread history ordinal overflow".to_owned(),
+                })?;
             let mut mutations = persisted
                 .iter()
                 .enumerate()
@@ -556,19 +623,8 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
 
     fn prepare_fork(&self, params: PrepareForkParams) -> ThreadStoreFuture<'_, PreparedFork> {
         Box::pin(async move {
-            let history = self
-                .stored_history(LoadThreadHistoryParams {
-                    thread_id: params.thread_id,
-                    include_archived: false,
-                })
-                .await?;
-            let created = self.create_params(params.thread_id).await?;
-            if !is_paginated_root(&created) {
-                return Err(ThreadStoreError::Unsupported {
-                    operation: "prepare_fork",
-                });
-            }
-            crate::fork_preparation::prepare(params.thread_id, &history.items, params.boundary)
+            let segments = self.fork_history_segments(params.thread_id).await?;
+            crate::fork_preparation::prepare(params.thread_id, &segments, params.boundary)
         })
     }
 

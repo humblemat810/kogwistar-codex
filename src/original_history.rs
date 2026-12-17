@@ -54,9 +54,16 @@ pub(crate) fn history_positions(
     history: &[RolloutItem],
 ) -> ThreadStoreResult<Vec<HistoryPosition>> {
     let mut positions = Vec::with_capacity(history.len() + 1);
+    let initial_ordinal = match history.first() {
+        Some(RolloutItem::SessionMeta(meta)) => meta
+            .meta
+            .history_base
+            .map_or(0, |base| base.end_ordinal_exclusive),
+        _ => 0,
+    };
     let mut current = HistoryPosition {
         thread_id,
-        end_ordinal_exclusive: 0,
+        end_ordinal_exclusive: initial_ordinal,
         end_byte_offset: 0,
     };
     positions.push(current);
@@ -78,13 +85,25 @@ pub(crate) fn history_positions(
     Ok(positions)
 }
 
-fn position_index(
+pub(crate) fn position_index(
     position: HistoryPosition,
     positions: &[HistoryPosition],
 ) -> ThreadStoreResult<usize> {
-    let index = usize::try_from(position.end_ordinal_exclusive).map_err(|_| invalid_position())?;
-    if positions.get(index) != Some(&position) {
-        return Err(invalid_position());
+    let initial_ordinal = positions
+        .first()
+        .map_or(0, |position| position.end_ordinal_exclusive);
+    let relative_ordinal = position
+        .end_ordinal_exclusive
+        .checked_sub(initial_ordinal)
+        .ok_or_else(invalid_position)?;
+    let index = usize::try_from(relative_ordinal).map_err(|_| invalid_position())?;
+    let actual = positions.get(index);
+    if actual != Some(&position) {
+        return Err(ThreadStoreError::InvalidRequest {
+            message: format!(
+                "original history position no longer applies: requested {position:?}, actual {actual:?}"
+            ),
+        });
     }
     Ok(index)
 }

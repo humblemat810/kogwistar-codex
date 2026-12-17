@@ -12,8 +12,8 @@ use codex_protocol::protocol::{
 };
 use codex_rollout::{CompactedItem, CompactionResumeMetadata, ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
-    AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, ForkBoundary,
-    LoadThreadHistoryParams, OriginalHistoryRequest, PrepareForkParams,
+    AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams,
+    ForkBoundary, LoadThreadHistoryParams, OriginalHistoryRequest, PrepareForkParams,
     ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, RevertThreadParams,
     ThreadMetadataPatch, ThreadStore, ThreadStoreError, UpdateThreadMetadataParams,
 };
@@ -109,6 +109,18 @@ fn compaction(
         latest_token_usage_record: None,
         resume_metadata,
     }))
+}
+
+fn forked_thread_params(
+    thread_id: codex_protocol::ThreadId,
+    source_thread_id: codex_protocol::ThreadId,
+    history_base: Option<codex_protocol::protocol::HistoryPosition>,
+) -> CreateThreadParams {
+    let mut params = create_thread_params(thread_id);
+    params.history_mode = ThreadHistoryMode::Paginated;
+    params.forked_from_id = Some(source_thread_id);
+    params.history_base = history_base;
+    params
 }
 
 #[tokio::test]
@@ -842,6 +854,188 @@ async fn prepare_fork_with_incomplete_compaction_keeps_full_replay() {
         })
     ));
     assert!(prepared.preview_before_compaction.is_none());
+}
+
+#[tokio::test]
+async fn prepare_fork_resolves_inherited_history_and_physical_boundaries() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let root = thread_id(640);
+    let mut root_params = create_thread_params(root);
+    root_params.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(root_params).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: root,
+            items: vec![started_turn(root, "turn-one"), completed_turn("turn-one")],
+        })
+        .await
+        .unwrap();
+    let root_fork = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: root,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+
+    let child = thread_id(641);
+    store
+        .create_thread(forked_thread_params(child, root, root_fork.history_base))
+        .await
+        .unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: child,
+            items: vec![started_turn(child, "turn-two"), completed_turn("turn-two")],
+        })
+        .await
+        .unwrap();
+    let child_latest = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: child,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    assert_eq!(child_latest.source_thread_id, child);
+    assert_eq!(child_latest.model_context.len(), 5);
+    let child_base = child_latest.history_base.unwrap();
+    assert_eq!(child_base.thread_id, child);
+    assert_eq!(child_base.end_ordinal_exclusive, 6);
+    let Some(RolloutItem::SessionMeta(session_meta)) = child_latest.model_context.first() else {
+        panic!("expected session metadata");
+    };
+    assert_eq!(session_meta.meta.id, child);
+
+    for boundary in [
+        ForkBoundary::ThroughTurn("turn-one".to_owned()),
+        ForkBoundary::BeforeTurn("turn-two".to_owned()),
+    ] {
+        let prepared = store
+            .prepare_fork(PrepareForkParams {
+                thread_id: child,
+                boundary,
+            })
+            .await
+            .unwrap();
+        let base = prepared.history_base.unwrap();
+        assert_eq!(base.thread_id, root);
+        assert_eq!(base.end_ordinal_exclusive, 3);
+        assert_eq!(prepared.model_context.len(), 3);
+    }
+    let before_root = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: child,
+            boundary: ForkBoundary::BeforeTurn("turn-one".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert!(before_root.history_base.is_none());
+    assert_eq!(before_root.model_context.len(), 1);
+
+    let grandchild = thread_id(642);
+    store
+        .create_thread(forked_thread_params(
+            grandchild,
+            child,
+            child_latest.history_base,
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn prepare_fork_skips_empty_segments_and_rejects_foreign_bases() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let root = thread_id(643);
+    let mut root_params = create_thread_params(root);
+    root_params.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(root_params).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: root,
+            items: vec![started_turn(root, "turn-one"), completed_turn("turn-one")],
+        })
+        .await
+        .unwrap();
+    let root_fork = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: root,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    let child = thread_id(644);
+    store
+        .create_thread(forked_thread_params(child, root, root_fork.history_base))
+        .await
+        .unwrap();
+
+    let child_latest = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: child,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    let normalized = child_latest.history_base.unwrap();
+    assert_eq!(normalized.thread_id, root);
+    assert_eq!(normalized.end_ordinal_exclusive, 3);
+    assert_eq!(child_latest.model_context.len(), 3);
+
+    let grandchild = thread_id(645);
+    store
+        .create_thread(forked_thread_params(
+            grandchild,
+            child,
+            child_latest.history_base,
+        ))
+        .await
+        .unwrap();
+    let grandchild_latest = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: grandchild,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    assert_eq!(grandchild_latest.history_base.unwrap().thread_id, root);
+    assert_eq!(grandchild_latest.model_context.len(), 3);
+
+    let foreign = thread_id(646);
+    let mut foreign_params = create_thread_params(foreign);
+    foreign_params.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(foreign_params).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: foreign,
+            items: vec![
+                started_turn(foreign, "foreign-turn"),
+                completed_turn("foreign-turn"),
+            ],
+        })
+        .await
+        .unwrap();
+    let foreign_fork = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: foreign,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    let rejected = thread_id(647);
+    assert!(matches!(
+        store
+            .create_thread(forked_thread_params(
+                rejected,
+                grandchild,
+                foreign_fork.history_base,
+            ))
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::InvalidRequest { .. }
+    ));
 }
 
 #[tokio::test]
