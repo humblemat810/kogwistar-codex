@@ -102,7 +102,8 @@ steps for the 30-test batch; run 49663091294 passed all three steps for the
 run 49915303603 passed all three steps for the 35-test batch; run 50016589554
 passed all three steps for the 37-test batch; run 50043710827 passed all three
 steps for the 39-test batch; run 50077024710 passed all three steps for the
-current 41-test batch.
+41-test batch; run 50098693182 passed all three steps for the current 43-test
+batch.
 
 ## Integration Items
 
