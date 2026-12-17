@@ -39,7 +39,7 @@ pub(crate) fn prepare(
     Ok(fork)
 }
 
-fn flatten_segments(
+pub(crate) fn flatten_segments(
     segments: &[ForkHistorySegment],
 ) -> ThreadStoreResult<(Vec<RolloutItem>, Vec<Option<HistoryPosition>>)> {
     let Some(source) = segments.last() else {
@@ -124,7 +124,10 @@ fn before_turn(history: &[RolloutItem], turn_id: &str) -> ThreadStoreResult<usiz
         })
 }
 
-fn model_context(history: &[RolloutItem], cutoff: usize) -> ThreadStoreResult<Vec<RolloutItem>> {
+pub(crate) fn model_context(
+    history: &[RolloutItem],
+    cutoff: usize,
+) -> ThreadStoreResult<Vec<RolloutItem>> {
     let Some(RolloutItem::SessionMeta(session_meta)) = history.first() else {
         return Err(ThreadStoreError::Internal {
             message: "fork history has no session header".to_owned(),

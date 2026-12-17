@@ -25,7 +25,8 @@ compatibility layer and does not redefine Codex interfaces.
   up on thread deletion. Turn/item pagination, lifecycle projection,
   history-head cursors, fixed original-history ranges, and root fork snapshots
   with source revalidation, compaction-preview recovery, and inherited-lineage
-  boundaries are covered too. Revert remains open.
+  boundaries are covered too. Replacement-rollout reverts preserve the old
+  segments while hiding the reverted suffix.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with

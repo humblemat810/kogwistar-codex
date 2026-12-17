@@ -11,13 +11,13 @@ use codex_protocol::protocol::{
 use codex_rollout::{RolloutItem, into_persisted_rollout_items};
 use codex_state::SessionModelIdStore;
 use codex_thread_store::{
-    AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams, ItemPage,
-    ListItemsParams, ListThreadsParams, ListTurnsParams, LoadThreadHistoryParams,
-    OriginalHistoryRead, OriginalHistoryRequest, PersistContext, PrepareForkParams, PreparedFork,
-    ReadThreadByRolloutPathParams, ReadThreadParams, ResumeThreadParams, StoredModelContext,
-    StoredThread, StoredThreadHistory, ThreadHistoryHead, ThreadMetadataPatch, ThreadPage,
-    ThreadStore, ThreadStoreError, ThreadStoreFuture, ThreadStoreResult, TurnPage,
-    UpdateThreadMetadataParams,
+    AppendThreadItemsParams, ArchiveThreadParams, CreateThreadParams, DeleteThreadParams,
+    ForkBoundary, ItemPage, ListItemsParams, ListThreadsParams, ListTurnsParams,
+    LoadThreadHistoryParams, OriginalHistoryRead, OriginalHistoryRequest, PersistContext,
+    PrepareForkParams, PreparedFork, ReadThreadByRolloutPathParams, ReadThreadParams,
+    ResumeThreadParams, RevertThreadParams, StoredModelContext, StoredThread, StoredThreadHistory,
+    ThreadHistoryHead, ThreadMetadataPatch, ThreadPage, ThreadStore, ThreadStoreError,
+    ThreadStoreFuture, ThreadStoreResult, TurnPage, UpdateThreadMetadataParams,
 };
 use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope, StoreError};
 use serde_json::{Value, json};
@@ -124,8 +124,41 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
     }
 
     async fn history(&self, thread_id: ThreadId) -> ThreadStoreResult<Vec<RolloutItem>> {
-        self.thread_item_records(thread_id)
+        let rollout_id = self.current_rollout_id(thread_id).await?;
+        self.history_for_rollout(thread_id, rollout_id).await
+    }
+
+    async fn current_rollout_id(&self, thread_id: ThreadId) -> ThreadStoreResult<ThreadId> {
+        let record = self.thread_record(thread_id).await?;
+        match string_metadata(&record, "rollout_id") {
+            Some(value) => {
+                ThreadId::from_string(&value).map_err(|error| ThreadStoreError::Internal {
+                    message: format!("invalid rollout id in {}: {error}", record.id),
+                })
+            }
+            None => Ok(thread_id),
+        }
+    }
+
+    async fn history_for_rollout(
+        &self,
+        thread_id: ThreadId,
+        rollout_id: ThreadId,
+    ) -> ThreadStoreResult<Vec<RolloutItem>> {
+        let expected_rollout_id = rollout_id.to_string();
+        let mut records = self
+            .thread_item_records(thread_id)
             .await?
+            .into_iter()
+            .filter(|record| {
+                string_metadata(record, "rollout_id")
+                    .or_else(|| string_metadata(record, "thread_id"))
+                    .as_deref()
+                    == Some(expected_rollout_id.as_str())
+            })
+            .collect::<Vec<_>>();
+        records.sort_by_key(|record| integer_metadata(record, "ordinal"));
+        records
             .into_iter()
             .map(|record| {
                 let document =
@@ -142,54 +175,126 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
             .collect()
     }
 
+    async fn thread_id_for_rollout(&self, rollout_id: ThreadId) -> ThreadStoreResult<ThreadId> {
+        let expected_rollout_id = rollout_id.to_string();
+        let records = read_records(self.store.as_ref(), &self.scope, NODES_TABLE, None)
+            .await
+            .map_err(internal_error)?;
+        let record = records
+            .into_iter()
+            .find(|record| {
+                !is_tombstoned(record)
+                    && record.metadata.get("codex_kind").and_then(Value::as_str)
+                        == Some(THREAD_ITEM_KIND)
+                    && string_metadata(record, "rollout_id")
+                        .or_else(|| string_metadata(record, "thread_id"))
+                        .as_deref()
+                        == Some(expected_rollout_id.as_str())
+            })
+            .ok_or(ThreadStoreError::ThreadNotFound {
+                thread_id: rollout_id,
+            })?;
+        let owner =
+            string_metadata(&record, "thread_id").ok_or_else(|| ThreadStoreError::Internal {
+                message: format!("rollout item {} has no owner thread", record.id),
+            })?;
+        ThreadId::from_string(&owner).map_err(|error| ThreadStoreError::Internal {
+            message: format!("invalid owner thread id in {}: {error}", record.id),
+        })
+    }
+
     async fn fork_history_segments(
         &self,
         thread_id: ThreadId,
     ) -> ThreadStoreResult<Vec<crate::fork_preparation::ForkHistorySegment>> {
+        self.fork_history_segments_with_visibility(thread_id, false)
+            .await
+    }
+
+    async fn fork_history_segments_with_visibility(
+        &self,
+        thread_id: ThreadId,
+        include_archived: bool,
+    ) -> ThreadStoreResult<Vec<crate::fork_preparation::ForkHistorySegment>> {
         let mut segments = Vec::new();
         let mut visited = std::collections::HashSet::new();
-        let mut current = thread_id;
+        let mut owner = thread_id;
+        let mut rollout_id = self.current_rollout_id(thread_id).await?;
         let mut cutoff = None;
         loop {
-            if !visited.insert(current) {
+            if !visited.insert(rollout_id) {
                 return Err(ThreadStoreError::InvalidRequest {
-                    message: format!("paginated history lineage contains a cycle at {current}"),
+                    message: format!("paginated history lineage contains a cycle at {rollout_id}"),
                 });
             }
-            let history = self
-                .stored_history(LoadThreadHistoryParams {
-                    thread_id: current,
-                    include_archived: !segments.is_empty(),
-                })
-                .await?;
-            let created = self.create_params(current).await?;
-            if created.history_mode != ThreadHistoryMode::Paginated
-                || created.parent_thread_id.is_some()
-                || created.subagent_history_start_ordinal.is_some()
+            let record = self.thread_record(owner).await?;
+            if !include_archived
+                && segments.is_empty()
+                && record.metadata.contains_key("archived_at")
+            {
+                return Err(ThreadStoreError::ThreadNotFound { thread_id: owner });
+            }
+            let history = self.history_for_rollout(owner, rollout_id).await?;
+            let Some(RolloutItem::SessionMeta(session_meta)) = history.first() else {
+                return Err(ThreadStoreError::Internal {
+                    message: format!("rollout {rollout_id} has no session header"),
+                });
+            };
+            if session_meta.meta.history_mode != ThreadHistoryMode::Paginated
+                || session_meta.meta.parent_thread_id.is_some()
+                || session_meta.meta.subagent_history_start_ordinal.is_some()
             {
                 return Err(ThreadStoreError::Unsupported {
                     operation: "prepare_fork",
                 });
             }
-            let positions = crate::original_history::history_positions(current, &history.items)?;
+            let positions = crate::original_history::history_positions(rollout_id, &history)?;
             let cutoff_index = match cutoff {
                 Some(position) => crate::original_history::position_index(position, &positions)?,
-                None => history.items.len(),
+                None => history.len(),
             };
-            let next_base = created.history_base;
+            let next_base = session_meta.meta.history_base;
             segments.push(crate::fork_preparation::ForkHistorySegment {
-                rollout_id: current,
-                items: history.items[..cutoff_index].to_vec(),
+                rollout_id,
+                items: history[..cutoff_index].to_vec(),
             });
             if let Some(base) = next_base {
                 cutoff = Some(base);
-                current = base.thread_id;
+                owner = self.thread_id_for_rollout(base.thread_id).await?;
+                rollout_id = base.thread_id;
             } else {
                 break;
             }
         }
         segments.reverse();
         Ok(segments)
+    }
+
+    async fn projection_history(
+        &self,
+        params: LoadThreadHistoryParams,
+    ) -> ThreadStoreResult<StoredThreadHistory> {
+        let record = self.thread_record(params.thread_id).await?;
+        if !params.include_archived && record.metadata.contains_key("archived_at") {
+            return Err(ThreadStoreError::ThreadNotFound {
+                thread_id: params.thread_id,
+            });
+        }
+        let revision = integer_metadata(&record, "revision").to_string();
+        let created = self.create_params(params.thread_id).await?;
+        let items = if created.history_mode == ThreadHistoryMode::Paginated {
+            let segments = self
+                .fork_history_segments_with_visibility(params.thread_id, params.include_archived)
+                .await?;
+            crate::fork_preparation::flatten_segments(&segments)?.0
+        } else {
+            self.history(params.thread_id).await?
+        };
+        Ok(StoredThreadHistory {
+            thread_id: params.thread_id,
+            items,
+            revision: Some(revision),
+        })
     }
 
     async fn stored_history(
@@ -222,7 +327,7 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
         let patch = metadata_patch_from_record(&record)?;
         let history = if params.include_history {
             Some(
-                self.stored_history(LoadThreadHistoryParams {
+                self.projection_history(LoadThreadHistoryParams {
                     thread_id: params.thread_id,
                     include_archived: params.include_archived,
                 })
@@ -397,7 +502,12 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                     &self.scope,
                     "node",
                     "REPLACE",
-                    thread_item_record(params.thread_id, session_ordinal, &meta_item)?,
+                    thread_item_record(
+                        params.thread_id,
+                        params.thread_id,
+                        session_ordinal,
+                        &meta_item,
+                    )?,
                 ),
             ];
             if let Some(parent_thread_id) = params.parent_thread_id {
@@ -439,9 +549,15 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                         Some(RolloutItem::SessionMeta(meta)) if meta.meta.id == params.thread_id
                     ) =>
                 {
-                    self.history(params.thread_id).await?
+                    self.projection_history(LoadThreadHistoryParams {
+                        thread_id: params.thread_id,
+                        include_archived: params.include_archived,
+                    })
+                    .await?
+                    .items
                 }
                 Some(supplied) => {
+                    let rollout_id = self.current_rollout_id(params.thread_id).await?;
                     let current_items = self.thread_item_records(params.thread_id).await?;
                     let mut mutations = current_items
                         .into_iter()
@@ -458,7 +574,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                             &self.scope,
                             "node",
                             "REPLACE",
-                            thread_item_record(params.thread_id, ordinal as u64, item)?,
+                            thread_item_record(params.thread_id, rollout_id, ordinal as u64, item)?,
                         ));
                     }
                     touch_thread_record(&mut thread_record);
@@ -471,7 +587,14 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                     self.apply(mutations).await?;
                     supplied.as_ref().clone()
                 }
-                None => self.history(params.thread_id).await?,
+                None => {
+                    self.projection_history(LoadThreadHistoryParams {
+                        thread_id: params.thread_id,
+                        include_archived: params.include_archived,
+                    })
+                    .await?
+                    .items
+                }
             };
             if let Some(rollout_path) = params.rollout_path {
                 let mut patch = metadata_patch_from_record(&thread_record)?;
@@ -501,6 +624,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
             let _guard = self.operation_lock.lock().await;
             let created = self.create_params(params.thread_id).await?;
             let history = self.history(params.thread_id).await?;
+            let rollout_id = self.current_rollout_id(params.thread_id).await?;
             let mut persisted = into_persisted_rollout_items(params.items, created.history_mode);
             if persisted.is_empty() {
                 return Ok(());
@@ -525,8 +649,13 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
-                    thread_item_record(params.thread_id, first_ordinal + index as u64, item)
-                        .map(|record| mutation(&self.scope, "node", "REPLACE", record))
+                    thread_item_record(
+                        params.thread_id,
+                        rollout_id,
+                        first_ordinal + index as u64,
+                        item,
+                    )
+                    .map(|record| mutation(&self.scope, "node", "REPLACE", record))
                 })
                 .collect::<ThreadStoreResult<Vec<_>>>()?;
             let mut thread_record = self.thread_record(params.thread_id).await?;
@@ -567,7 +696,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
         &self,
         params: LoadThreadHistoryParams,
     ) -> ThreadStoreFuture<'_, StoredThreadHistory> {
-        Box::pin(async move { self.stored_history(params).await })
+        Box::pin(async move { self.projection_history(params).await })
     }
 
     fn read_thread(&self, params: ReadThreadParams) -> ThreadStoreFuture<'_, StoredThread> {
@@ -579,10 +708,16 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
         params: LoadThreadHistoryParams,
     ) -> ThreadStoreFuture<'_, StoredModelContext> {
         Box::pin(async move {
-            let history = self.stored_history(params).await?;
+            let history = self.projection_history(params).await?;
+            let created = self.create_params(history.thread_id).await?;
+            let items = if created.history_mode == ThreadHistoryMode::Paginated {
+                crate::fork_preparation::model_context(&history.items, history.items.len())?
+            } else {
+                history.items
+            };
             Ok(StoredModelContext {
                 thread_id: history.thread_id,
-                items: history.items,
+                items,
                 revision: history.revision,
             })
         })
@@ -612,6 +747,11 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
                 })
                 .await?;
             let created = self.create_params(thread_id).await?;
+            if self.current_rollout_id(thread_id).await? != thread_id {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "original_history_after_revert",
+                });
+            }
             if !is_paginated_root(&created) {
                 return Err(ThreadStoreError::Unsupported {
                     operation: "original_history_requires_paginated_root",
@@ -625,6 +765,63 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
         Box::pin(async move {
             let segments = self.fork_history_segments(params.thread_id).await?;
             crate::fork_preparation::prepare(params.thread_id, &segments, params.boundary)
+        })
+    }
+
+    fn revert_thread(&self, params: RevertThreadParams) -> ThreadStoreFuture<'_, ()> {
+        Box::pin(async move {
+            let _guard = self.operation_lock.lock().await;
+            let mut replacement = self.create_params(params.thread_id).await?;
+            if replacement.history_mode != ThreadHistoryMode::Paginated {
+                return Err(ThreadStoreError::Unsupported {
+                    operation: "revert_thread",
+                });
+            }
+            let segments = self.fork_history_segments(params.thread_id).await?;
+            let prepared = crate::fork_preparation::prepare(
+                params.thread_id,
+                &segments,
+                ForkBoundary::BeforeTurn(params.before_turn_id),
+            )?;
+            replacement.history_base = prepared.history_base;
+            replacement.last_inherited_turn_id = prepared.last_inherited_turn_id.clone();
+            replacement.multi_agent_version = params
+                .multi_agent_version
+                .or(replacement.multi_agent_version);
+            let timestamp = Utc::now();
+            let session_ordinal = replacement
+                .history_base
+                .map_or(0, |base| base.end_ordinal_exclusive);
+            let session_meta = session_meta_from_create(&replacement, timestamp);
+            let rollout_id = ThreadId::new();
+            let meta_item = RolloutItem::SessionMeta(Box::new(SessionMetaLine {
+                meta: session_meta,
+                git: None,
+            }));
+            let mut thread_record = self.thread_record(params.thread_id).await?;
+            thread_record.document = Some(serde_json::to_string(&replacement).map_err(json_error)?);
+            thread_record.metadata.insert(
+                "rollout_id".to_owned(),
+                Value::String(rollout_id.to_string()),
+            );
+            let revision = integer_metadata(&thread_record, "revision") + 1;
+            thread_record
+                .metadata
+                .insert("revision".to_owned(), Value::Number(revision.into()));
+            thread_record.metadata.insert(
+                "updated_at".to_owned(),
+                Value::String(timestamp.to_rfc3339()),
+            );
+            self.apply(vec![
+                mutation(&self.scope, "node", "REPLACE", thread_record),
+                mutation(
+                    &self.scope,
+                    "node",
+                    "REPLACE",
+                    thread_item_record(params.thread_id, rollout_id, session_ordinal, &meta_item)?,
+                ),
+            ])
+            .await
         })
     }
 
@@ -836,7 +1033,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
     fn list_turns(&self, params: ListTurnsParams) -> ThreadStoreFuture<'_, TurnPage> {
         Box::pin(async move {
             let history = self
-                .stored_history(LoadThreadHistoryParams {
+                .projection_history(LoadThreadHistoryParams {
                     thread_id: params.thread_id,
                     include_archived: params.include_archived,
                 })
@@ -852,7 +1049,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
     fn list_items(&self, params: ListItemsParams) -> ThreadStoreFuture<'_, ItemPage> {
         Box::pin(async move {
             let history = self
-                .stored_history(LoadThreadHistoryParams {
+                .projection_history(LoadThreadHistoryParams {
                     thread_id: params.thread_id,
                     include_archived: params.include_archived,
                 })
@@ -867,7 +1064,7 @@ impl<S: GraphMutationStore + 'static> ThreadStore for KogwistarThreadStore<S> {
     fn read_history_head(&self, thread_id: ThreadId) -> ThreadStoreFuture<'_, ThreadHistoryHead> {
         Box::pin(async move {
             let history = self
-                .stored_history(LoadThreadHistoryParams {
+                .projection_history(LoadThreadHistoryParams {
                     thread_id,
                     include_archived: true,
                 })
@@ -1049,15 +1246,17 @@ fn is_paginated_root(params: &CreateThreadParams) -> bool {
 
 fn thread_item_record(
     thread_id: ThreadId,
+    rollout_id: ThreadId,
     ordinal: u64,
     item: &RolloutItem,
 ) -> ThreadStoreResult<GraphRecord> {
     Ok(GraphRecord {
-        id: format!("codex.thread_item:{thread_id}:{ordinal:020}"),
+        id: format!("codex.thread_item:{rollout_id}:{ordinal:020}"),
         document: Some(serde_json::to_string(item).map_err(json_error)?),
         metadata: metadata([
             ("codex_kind".to_owned(), json!(THREAD_ITEM_KIND)),
             ("thread_id".to_owned(), json!(thread_id.to_string())),
+            ("rollout_id".to_owned(), json!(rollout_id.to_string())),
             ("ordinal".to_owned(), json!(ordinal)),
         ]),
         embedding: None,

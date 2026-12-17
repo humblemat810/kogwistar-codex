@@ -1039,6 +1039,234 @@ async fn prepare_fork_skips_empty_segments_and_rejects_foreign_bases() {
 }
 
 #[tokio::test]
+async fn revert_creates_rollout_segments_and_hides_suffix_across_repeated_reverts() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(650);
+    let mut created = create_thread_params(thread);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![
+                started_turn(thread, "turn-one"),
+                completed_turn("turn-one"),
+                started_turn(thread, "turn-two"),
+                completed_turn("turn-two"),
+            ],
+        })
+        .await
+        .unwrap();
+    let original_tail = store
+        .read_original_history(thread, OriginalHistoryRequest::Tail)
+        .await
+        .unwrap()
+        .end;
+
+    store
+        .revert_thread(RevertThreadParams {
+            thread_id: thread,
+            before_turn_id: "turn-two".to_owned(),
+            multi_agent_version: None,
+        })
+        .await
+        .unwrap();
+    let history = store
+        .load_history(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(history.items.len(), 3);
+    assert!(matches!(
+        store
+            .read_original_history(thread, OriginalHistoryRequest::Tail)
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::Unsupported { .. }
+    ));
+    let turns = store
+        .list_turns(codex_thread_store::ListTurnsParams {
+            thread_id: thread,
+            include_archived: false,
+            cursor: None,
+            page_size: 10,
+            sort_direction: codex_thread_store::SortDirection::Asc,
+            items_view: codex_thread_store::StoredTurnItemsView::Summary,
+        })
+        .await
+        .unwrap();
+    assert_eq!(turns.turns.len(), 1);
+    assert_eq!(turns.turns[0].turn_id, "turn-one");
+
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![
+                started_turn(thread, "turn-three"),
+                completed_turn("turn-three"),
+            ],
+        })
+        .await
+        .unwrap();
+    let latest = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: thread,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    let replacement_base = latest.history_base.unwrap();
+    assert_ne!(replacement_base.thread_id, thread);
+    assert_ne!(replacement_base.thread_id, original_tail.thread_id);
+    assert_eq!(replacement_base.end_ordinal_exclusive, 6);
+    assert_eq!(latest.model_context.len(), 5);
+
+    store
+        .revert_thread(RevertThreadParams {
+            thread_id: thread,
+            before_turn_id: "turn-one".to_owned(),
+            multi_agent_version: None,
+        })
+        .await
+        .unwrap();
+    let empty = store
+        .load_history(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(empty.items.len(), 1);
+    let empty_fork = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: thread,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    assert!(empty_fork.history_base.is_none());
+    assert_eq!(empty_fork.model_context.len(), 1);
+}
+
+#[tokio::test]
+async fn revert_preserves_multi_agent_version_and_rejects_invalid_requests() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let thread = thread_id(651);
+    let mut created = create_thread_params(thread);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    created.multi_agent_version = Some(MultiAgentVersion::V1);
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![
+                started_turn(thread, "turn-one"),
+                completed_turn("turn-one"),
+                started_turn(thread, "turn-two"),
+                completed_turn("turn-two"),
+            ],
+        })
+        .await
+        .unwrap();
+    store
+        .revert_thread(RevertThreadParams {
+            thread_id: thread,
+            before_turn_id: "turn-two".to_owned(),
+            multi_agent_version: Some(MultiAgentVersion::V2),
+        })
+        .await
+        .unwrap();
+    let first = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: thread,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    let Some(RolloutItem::SessionMeta(session_meta)) = first.model_context.first() else {
+        panic!("expected session metadata");
+    };
+    assert_eq!(
+        session_meta.meta.multi_agent_version,
+        Some(MultiAgentVersion::V2)
+    );
+
+    store
+        .revert_thread(RevertThreadParams {
+            thread_id: thread,
+            before_turn_id: "turn-one".to_owned(),
+            multi_agent_version: None,
+        })
+        .await
+        .unwrap();
+    let second = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: thread,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    let Some(RolloutItem::SessionMeta(session_meta)) = second.model_context.first() else {
+        panic!("expected session metadata");
+    };
+    assert_eq!(
+        session_meta.meta.multi_agent_version,
+        Some(MultiAgentVersion::V2)
+    );
+    assert!(matches!(
+        store
+            .revert_thread(RevertThreadParams {
+                thread_id: thread,
+                before_turn_id: "missing".to_owned(),
+                multi_agent_version: None,
+            })
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::InvalidRequest { .. }
+    ));
+
+    let legacy = thread_id(652);
+    store
+        .create_thread(create_thread_params(legacy))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .revert_thread(RevertThreadParams {
+                thread_id: legacy,
+                before_turn_id: "turn-one".to_owned(),
+                multi_agent_version: None,
+            })
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::Unsupported {
+            operation: "revert_thread"
+        }
+    ));
+    store
+        .archive_thread(ArchiveThreadParams { thread_id: thread })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store
+            .revert_thread(RevertThreadParams {
+                thread_id: thread,
+                before_turn_id: "turn-one".to_owned(),
+                multi_agent_version: None,
+            })
+            .await
+            .err()
+            .unwrap(),
+        ThreadStoreError::ThreadNotFound { .. }
+    ));
+}
+
+#[tokio::test]
 async fn list_threads_sorts_paginates_and_filters_archives() {
     let store = KogwistarThreadStore::new(backend(), "workspace-a");
     let start = TimeZone::from_utc_datetime(
