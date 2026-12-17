@@ -1,0 +1,41 @@
+# State Runtime Integration Seam
+
+## Current Constraint
+
+Codex `codex_state::StateRuntime` is a concrete SQLite-backed runtime, not a
+trait. It owns a concrete `GoalStore` and exposes `thread_goals() -> &GoalStore`.
+Its initializer opens and migrates the SQLite databases directly.
+
+The goal tools likewise accept `Arc<codex_state::StateRuntime>`. Consequently,
+`KogwistarGoalStore` cannot be substituted through an existing trait injection
+point. Replacing this surface requires either an upstream-compatible facade or
+a Codex integration change at the call boundary. The vendored checkout is not
+modified to hide this constraint.
+
+## Implemented Slice
+
+`KogwistarGoalStore` mirrors the current snapshot-oriented goal operations:
+
+- Get and replace a thread goal snapshot.
+- Delete a goal while returning the previous snapshot.
+- Preserve and clear continuation deferrals.
+- Isolate event namespaces by workspace and thread.
+
+Each mutation appends a canonical `EntityEvent` and advances a named projection
+checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
+the later events, and produces the same state as a full event replay. A stale or
+missing checkpoint therefore does not become a second source of truth.
+
+## Evidence
+
+- `tests/goal_store_contract.rs::goal_snapshot_checkpoint_delta_matches_full_replay`
+  forces a stale checkpoint and verifies checkpoint-plus-delta equals full replay.
+- `tests/goal_store_contract.rs::goal_delete_deferral_and_workspace_isolation_survive_replay`
+  verifies delete, deferral, and workspace isolation.
+
+## Remaining Work
+
+- Goal insertion, updates, accounting, and expected-goal-ID conflict behavior.
+- Projects, logs, read state, and the other concrete `StateRuntime` surfaces.
+- A real Codex call-boundary facade with an end-to-end consumer, rather than an
+  adapter-only claim of completed `StateRuntime` replacement.

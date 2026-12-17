@@ -27,6 +27,11 @@ compatibility layer and does not redefine Codex interfaces.
   with source revalidation, compaction-preview recovery, and inherited-lineage
   boundaries are covered too. Replacement-rollout reverts preserve the old
   segments while hiding the reverted suffix.
+- `KogwistarGoalStore` persists goal snapshots and continuation deferrals as
+  canonical events with CAS-guarded projection checkpoints. Checkpoint plus
+  event-tail recovery is verified against full replay. The remaining concrete
+  `StateRuntime` integration seam is described in
+  [`doc/state_runtime_seam.md`](doc/state_runtime_seam.md).
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with
@@ -38,8 +43,8 @@ compatibility layer and does not redefine Codex interfaces.
   returned 17 canonical history items at revision 15; see
   [`doc/core_write_through_experiment.md`](doc/core_write_through_experiment.md).
 
-The verified backend is Kogwistar `InMemoryStore`. Thread history,
-`StateRuntime`, parser, memory, compaction, governed execution, PostgreSQL,
+The verified backend is Kogwistar `InMemoryStore`. Full `StateRuntime`, parser,
+memory, compaction, governed execution, PostgreSQL,
 and cross-process distributed authority remain open. See the
 [Codex replacement tracklist](doc/codex_replacement_tracklist.md) before
 treating any ADR phase as complete.

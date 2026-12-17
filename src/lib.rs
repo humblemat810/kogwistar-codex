@@ -6,6 +6,7 @@
 mod agent_graph_store;
 mod attachment_store;
 mod fork_preparation;
+mod goal_store;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
@@ -17,6 +18,7 @@ mod thread_store;
 
 pub use agent_graph_store::KogwistarAgentGraphStore;
 pub use attachment_store::KogwistarAttachmentStore;
+pub use goal_store::KogwistarGoalStore;
 pub use history_mcp::KogwistarHistoryMcpServer;
 pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,

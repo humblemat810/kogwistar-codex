@@ -8,7 +8,7 @@ semantic-memory batch, and 4-test resume/recovery batch, for 24 tests total.
 Three thread-discovery and three model-ID tests, one turn/item projection test,
 two original-history tests, and two fork-preparation tests bring the total to
 35; two fork-compaction, two inherited-fork, and two revert tests bring it to
-41. New
+41; two goal-state tests bring it to 43. New
 tests after this freeze require a reproduced regression or an explicit
 contract change.
 
@@ -37,6 +37,11 @@ The revert slice freezes two tests before implementation:
 `revert_preserves_multi_agent_version_and_rejects_invalid_requests`.
 Baseline: Codex's default `revert_thread` returns `Unsupported` for both.
 
+The state-runtime goal slice freezes two tests before implementation:
+`goal_snapshot_checkpoint_delta_matches_full_replay` and
+`goal_delete_deferral_and_workspace_isolation_survive_replay`.
+Baseline: `KogwistarGoalStore` is absent, so these selectors are not runnable.
+
 | Selector | Result |
 |---|---|
 | `tests/agent_graph_store_contract.rs::upsert_reparents_one_child_and_filters_status` | PASS |
@@ -61,6 +66,8 @@ Baseline: Codex's default `revert_thread` returns `Unsupported` for both.
 | `tests/thread_store_contract.rs::prepare_fork_skips_empty_segments_and_rejects_foreign_bases` | PASS |
 | `tests/thread_store_contract.rs::revert_creates_rollout_segments_and_hides_suffix_across_repeated_reverts` | PASS |
 | `tests/thread_store_contract.rs::revert_preserves_multi_agent_version_and_rejects_invalid_requests` | PASS |
+| `tests/goal_store_contract.rs::goal_snapshot_checkpoint_delta_matches_full_replay` | PASS |
+| `tests/goal_store_contract.rs::goal_delete_deferral_and_workspace_isolation_survive_replay` | PASS |
 | `tests/thread_store_contract.rs::create_persists_parent_and_fork_as_kogwistar_edges` | PASS |
 | `tests/thread_store_contract.rs::cloned_stores_preserve_atomic_append_order_and_missing_threads_fail` | PASS |
 | `tests/thread_store_contract.rs::unimplemented_thread_operations_fail_closed` | PASS |
@@ -81,7 +88,7 @@ Baseline: Codex's default `revert_thread` returns `Unsupported` for both.
 | `tests/model_id_store_contract.rs::model_ids_are_workspace_isolated` | PASS |
 | `tests/model_id_store_contract.rs::deleting_thread_tombstones_session_model_ids` | PASS |
 
-Validation: `cargo test --all-targets` passed 41/41 on Linux with Rust
+Validation: `cargo test --all-targets` passed 43/43 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -107,14 +114,14 @@ current 41-test batch.
 | CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
-| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | OPEN |
+| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal snapshot/delete/deferral and checkpoint+delta replay PASS; goal accounting, projects, logs, read state, and the concrete Codex runtime seam OPEN. See `doc/state_runtime_seam.md` |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, and live Codex lexical-vector PASS; provider-backed embeddings and LLM-Wiki API integration OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | OPEN: parser and Agent governance not started; Agent Suite is optional orchestration only, not a storage prerequisite |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 41/41 passing. No full ADR phase is marked complete, and
+The frozen batches are 43/43 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
