@@ -28,9 +28,10 @@ compatibility layer and does not redefine Codex interfaces.
   boundaries are covered too. Replacement-rollout reverts preserve the old
   segments while hiding the reverted suffix.
 - `KogwistarGoalStore` persists goal snapshots and continuation deferrals as
-  canonical events with CAS-guarded projection checkpoints. Checkpoint plus
-  event-tail recovery is verified against full replay. The remaining concrete
-  `StateRuntime` integration seam is described in
+  canonical events with CAS-guarded projection checkpoints. Insert/update,
+  expected-goal-ID checks, and all usage-accounting modes share the same replay
+  path. Checkpoint plus event-tail recovery is verified against full replay.
+  The remaining concrete `StateRuntime` integration seam is described in
   [`doc/state_runtime_seam.md`](doc/state_runtime_seam.md).
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the

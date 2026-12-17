@@ -3,7 +3,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use codex_protocol::ThreadId;
-use codex_state::{ThreadGoal, ThreadGoalStatus};
+use codex_state::{
+    GoalAccountingMode, GoalAccountingOutcome, GoalUpdate, ThreadGoal, ThreadGoalStatus,
+};
 use kogwistar_store::{
     EntityEvent, EventWriteStore, NamedProjectionWrite, NewEntityEvent, ProjectionWriteStore,
 };
@@ -66,6 +68,191 @@ impl<S: EventWriteStore + ProjectionWriteStore + 'static> KogwistarGoalStore<S> 
             event.seq,
         )
         .await
+    }
+
+    pub async fn replace_thread_goal(
+        &self,
+        thread_id: ThreadId,
+        objective: &str,
+        status: ThreadGoalStatus,
+        token_budget: Option<i64>,
+    ) -> Result<ThreadGoal> {
+        let _guard = self.operation_lock.lock().await;
+        let recovery = self.recover(thread_id).await?;
+        let goal = new_goal(thread_id, objective, status, token_budget);
+        self.write_goal(thread_id, recovery, &goal).await?;
+        Ok(goal)
+    }
+
+    pub async fn insert_thread_goal(
+        &self,
+        thread_id: ThreadId,
+        objective: &str,
+        status: ThreadGoalStatus,
+        token_budget: Option<i64>,
+    ) -> Result<Option<ThreadGoal>> {
+        let _guard = self.operation_lock.lock().await;
+        let recovery = self.recover(thread_id).await?;
+        if recovery
+            .state
+            .goal
+            .as_ref()
+            .is_some_and(|current| current.status != ThreadGoalStatus::Complete.as_str())
+        {
+            return Ok(None);
+        }
+        let goal = new_goal(thread_id, objective, status, token_budget);
+        self.write_goal(thread_id, recovery, &goal).await?;
+        Ok(Some(goal))
+    }
+
+    pub async fn update_thread_goal(
+        &self,
+        thread_id: ThreadId,
+        update: GoalUpdate,
+    ) -> Result<Option<ThreadGoal>> {
+        let _guard = self.operation_lock.lock().await;
+        let recovery = self.recover(thread_id).await?;
+        let Some(wire) = recovery.state.goal.clone() else {
+            return Ok(None);
+        };
+        if update
+            .expected_goal_id
+            .as_deref()
+            .is_some_and(|expected| expected != wire.goal_id)
+        {
+            return Ok(None);
+        }
+        let mut goal = wire.into_goal()?;
+        if update.objective.is_none() && update.status.is_none() && update.token_budget.is_none() {
+            return Ok(Some(goal));
+        }
+        if let Some(objective) = update.objective {
+            goal.objective = objective;
+        }
+        if let Some(token_budget) = update.token_budget {
+            goal.token_budget = token_budget;
+        }
+        if let Some(status) = update.status {
+            goal.status = if goal.status == ThreadGoalStatus::BudgetLimited
+                && matches!(status, ThreadGoalStatus::Paused | ThreadGoalStatus::Blocked)
+            {
+                ThreadGoalStatus::BudgetLimited
+            } else {
+                status_after_budget_limit(status, goal.tokens_used, goal.token_budget)
+            };
+        } else if update.token_budget.is_some() {
+            goal.status =
+                status_after_budget_limit(goal.status, goal.tokens_used, goal.token_budget);
+        }
+        goal.updated_at = Utc::now();
+        self.write_goal(thread_id, recovery, &goal).await?;
+        Ok(Some(goal))
+    }
+
+    pub async fn pause_active_thread_goal(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<Option<ThreadGoal>> {
+        self.update_active_status(thread_id, ThreadGoalStatus::Paused)
+            .await
+    }
+
+    pub async fn usage_limit_active_thread_goal(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<Option<ThreadGoal>> {
+        self.update_active_status(thread_id, ThreadGoalStatus::UsageLimited)
+            .await
+    }
+
+    async fn update_active_status(
+        &self,
+        thread_id: ThreadId,
+        status: ThreadGoalStatus,
+    ) -> Result<Option<ThreadGoal>> {
+        let _guard = self.operation_lock.lock().await;
+        let recovery = self.recover(thread_id).await?;
+        let Some(wire) = recovery.state.goal.clone() else {
+            return Ok(None);
+        };
+        let mut goal = wire.into_goal()?;
+        let eligible = goal.status == ThreadGoalStatus::Active
+            || (status == ThreadGoalStatus::UsageLimited
+                && goal.status == ThreadGoalStatus::BudgetLimited);
+        if !eligible {
+            return Ok(None);
+        }
+        goal.status = status;
+        goal.updated_at = Utc::now();
+        self.write_goal(thread_id, recovery, &goal).await?;
+        Ok(Some(goal))
+    }
+
+    pub async fn account_thread_goal_usage(
+        &self,
+        thread_id: ThreadId,
+        time_delta_seconds: i64,
+        token_delta: i64,
+        mode: GoalAccountingMode,
+        expected_goal_id: Option<&str>,
+    ) -> Result<GoalAccountingOutcome> {
+        let _guard = self.operation_lock.lock().await;
+        let recovery = self.recover(thread_id).await?;
+        let Some(wire) = recovery.state.goal.clone() else {
+            return Ok(GoalAccountingOutcome::Unchanged(None));
+        };
+        let mut goal = wire.into_goal()?;
+        if expected_goal_id.is_some_and(|expected| expected != goal.goal_id) {
+            return Ok(GoalAccountingOutcome::Unchanged(Some(goal)));
+        }
+        let time_delta_seconds = time_delta_seconds.max(0);
+        let token_delta = token_delta.max(0);
+        if time_delta_seconds == 0 && token_delta == 0 {
+            return Ok(GoalAccountingOutcome::Unchanged(Some(goal)));
+        }
+        let eligible = match mode {
+            GoalAccountingMode::ActiveStatusOnly => goal.status == ThreadGoalStatus::Active,
+            GoalAccountingMode::ActiveOnly => {
+                matches!(
+                    goal.status,
+                    ThreadGoalStatus::Active | ThreadGoalStatus::BudgetLimited
+                )
+            }
+            GoalAccountingMode::ActiveOrComplete => matches!(
+                goal.status,
+                ThreadGoalStatus::Active
+                    | ThreadGoalStatus::BudgetLimited
+                    | ThreadGoalStatus::Complete
+            ),
+            GoalAccountingMode::ActiveOrStopped => true,
+        };
+        if !eligible {
+            return Ok(GoalAccountingOutcome::Unchanged(Some(goal)));
+        }
+        goal.time_used_seconds += time_delta_seconds;
+        goal.tokens_used += token_delta;
+        let can_budget_limit = match mode {
+            GoalAccountingMode::ActiveStatusOnly
+            | GoalAccountingMode::ActiveOnly
+            | GoalAccountingMode::ActiveOrComplete => goal.status == ThreadGoalStatus::Active,
+            GoalAccountingMode::ActiveOrStopped => true,
+        };
+        if can_budget_limit {
+            if mode == GoalAccountingMode::ActiveOrStopped
+                && goal
+                    .token_budget
+                    .is_some_and(|budget| goal.tokens_used >= budget)
+            {
+                goal.status = ThreadGoalStatus::BudgetLimited;
+            } else {
+                goal.status =
+                    status_after_budget_limit(goal.status, goal.tokens_used, goal.token_budget);
+            }
+        }
+        goal.updated_at = Utc::now();
+        self.write_goal(thread_id, recovery, &goal).await?;
+        Ok(GoalAccountingOutcome::Updated(goal))
     }
 
     pub async fn delete_thread_goal(&self, thread_id: ThreadId) -> Result<Option<ThreadGoal>> {
@@ -162,6 +349,7 @@ impl<S: EventWriteStore + ProjectionWriteStore + 'static> KogwistarGoalStore<S> 
 
     fn fold(state: &mut GoalStateWire, event: EntityEvent) -> Result<()> {
         match event.op.as_str() {
+            "goal.write" => state.goal = Some(serde_json::from_value(event.payload)?),
             "snapshot" => {
                 state.goal = Some(serde_json::from_value(event.payload)?);
                 state.deferral = true;
@@ -171,6 +359,24 @@ impl<S: EventWriteStore + ProjectionWriteStore + 'static> KogwistarGoalStore<S> 
             operation => bail!("unknown thread goal event operation {operation}"),
         }
         Ok(())
+    }
+
+    async fn write_goal(
+        &self,
+        thread_id: ThreadId,
+        recovery: Recovery,
+        goal: &ThreadGoal,
+    ) -> Result<()> {
+        let wire = GoalWire::from_goal(goal);
+        let state = GoalStateWire {
+            goal: Some(wire.clone()),
+            deferral: recovery.state.deferral,
+        };
+        let event = self
+            .append(thread_id, "goal.write", serde_json::to_value(wire)?)
+            .await?;
+        self.write_checkpoint(thread_id, recovery.expected_checkpoint, state, event.seq)
+            .await
     }
 
     async fn append(
@@ -294,4 +500,38 @@ impl GoalWire {
 fn datetime(milliseconds: i64) -> Result<DateTime<Utc>> {
     DateTime::from_timestamp_millis(milliseconds)
         .ok_or_else(|| anyhow!("invalid goal timestamp {milliseconds}"))
+}
+
+fn new_goal(
+    thread_id: ThreadId,
+    objective: &str,
+    status: ThreadGoalStatus,
+    token_budget: Option<i64>,
+) -> ThreadGoal {
+    let now = Utc::now();
+    ThreadGoal {
+        thread_id,
+        goal_id: Uuid::new_v4().to_string(),
+        objective: objective.to_owned(),
+        status: status_after_budget_limit(status, 0, token_budget),
+        token_budget,
+        tokens_used: 0,
+        time_used_seconds: 0,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn status_after_budget_limit(
+    status: ThreadGoalStatus,
+    tokens_used: i64,
+    token_budget: Option<i64>,
+) -> ThreadGoalStatus {
+    if status == ThreadGoalStatus::Active
+        && token_budget.is_some_and(|budget| tokens_used >= budget)
+    {
+        ThreadGoalStatus::BudgetLimited
+    } else {
+        status
+    }
 }

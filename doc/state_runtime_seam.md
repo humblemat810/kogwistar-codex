@@ -17,6 +17,9 @@ modified to hide this constraint.
 `KogwistarGoalStore` mirrors the current snapshot-oriented goal operations:
 
 - Get and replace a thread goal snapshot.
+- Insert and replace goals, apply partial updates, and enforce expected goal IDs.
+- Pause and usage-limit active goals, and account in-flight usage through all
+  Codex accounting modes.
 - Delete a goal while returning the previous snapshot.
 - Preserve and clear continuation deferrals.
 - Isolate event namespaces by workspace and thread.
@@ -35,7 +38,6 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
-- Goal insertion, updates, accounting, and expected-goal-ID conflict behavior.
 - Projects, logs, read state, and the other concrete `StateRuntime` surfaces.
 - A real Codex call-boundary facade with an end-to-end consumer, rather than an
   adapter-only claim of completed `StateRuntime` replacement.
