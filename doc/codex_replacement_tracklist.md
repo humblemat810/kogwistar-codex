@@ -7,7 +7,7 @@ explicitly scoped 4-test thread batch, 3-test lifecycle batch, 3-test
 semantic-memory batch, and 4-test resume/recovery batch, for 24 tests total.
 Three thread-discovery and three model-ID tests, one turn/item projection test,
 two original-history tests, and two fork-preparation tests bring the total to
-35. New
+35; two fork-compaction tests bring it to 37. New
 tests after this freeze require a reproduced regression or an explicit
 contract change.
 
@@ -20,6 +20,11 @@ The fork-preparation slice freezes two tests before implementation:
 `prepare_fork_freezes_latest_and_turn_boundaries` and
 `prepare_fork_rejects_invalid_sources_and_revalidates_deleted_source`.
 Baseline: Codex's default `prepare_fork` returns `Unsupported` for both.
+
+The fork-compaction slice freezes two tests before implementation:
+`prepare_fork_recovers_compaction_preview_and_runtime_version` and
+`prepare_fork_with_incomplete_compaction_keeps_full_replay`.
+Baseline: preview recovery is unimplemented; full replay is the control.
 
 | Selector | Result |
 |---|---|
@@ -39,6 +44,8 @@ Baseline: Codex's default `prepare_fork` returns `Unsupported` for both.
 | `tests/thread_store_contract.rs::original_history_rejects_invalid_roots_positions_and_archived_threads` | PASS |
 | `tests/thread_store_contract.rs::prepare_fork_freezes_latest_and_turn_boundaries` | PASS |
 | `tests/thread_store_contract.rs::prepare_fork_rejects_invalid_sources_and_revalidates_deleted_source` | PASS |
+| `tests/thread_store_contract.rs::prepare_fork_recovers_compaction_preview_and_runtime_version` | PASS |
+| `tests/thread_store_contract.rs::prepare_fork_with_incomplete_compaction_keeps_full_replay` | PASS |
 | `tests/thread_store_contract.rs::create_persists_parent_and_fork_as_kogwistar_edges` | PASS |
 | `tests/thread_store_contract.rs::cloned_stores_preserve_atomic_append_order_and_missing_threads_fail` | PASS |
 | `tests/thread_store_contract.rs::unimplemented_thread_operations_fail_closed` | PASS |
@@ -59,7 +66,7 @@ Baseline: Codex's default `prepare_fork` returns `Unsupported` for both.
 | `tests/model_id_store_contract.rs::model_ids_are_workspace_isolated` | PASS |
 | `tests/model_id_store_contract.rs::deleting_thread_tombstones_session_model_ids` | PASS |
 
-Validation: `cargo test --all-targets` passed 35/35 on Linux with Rust
+Validation: `cargo test --all-targets` passed 37/37 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -81,7 +88,7 @@ run 49915303603 passed all three steps for the current 35-test batch.
 | CODEX-03 | Implement pending-input `QueueStore`, including revision watch and atomic reorder | PASS: shared-clone operation lock only |
 | CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
-| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy and paginated history, metadata patch, lifecycle, canonical/explicit resume, latest context, rollout-path recovery, filtered/paginated listing, graph-persisted model IDs, turn/item projection, history-head cursors, fixed original-history reads, and root fork snapshots with source revalidation PASS; revert, inherited-lineage fork expansion, and compaction-preview recovery OPEN |
+| CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | IN PROGRESS: legacy and paginated history, metadata patch, lifecycle, canonical/explicit resume, latest context, rollout-path recovery, filtered/paginated listing, graph-persisted model IDs, turn/item projection, history-head cursors, fixed original-history reads, and root fork snapshots with source revalidation and compaction-preview recovery PASS; revert and inherited-lineage fork expansion OPEN |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | OPEN |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, and live Codex lexical-vector PASS; provider-backed embeddings and LLM-Wiki API integration OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | OPEN: parser and Agent governance not started; Agent Suite is optional orchestration only, not a storage prerequisite |
@@ -89,7 +96,7 @@ run 49915303603 passed all three steps for the current 35-test batch.
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 35/35 passing. No full ADR phase is marked complete, and
+The frozen batches are 37/37 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.

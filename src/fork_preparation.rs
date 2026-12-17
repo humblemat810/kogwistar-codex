@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::EventMsg;
+use codex_protocol::items::TurnItem;
+use codex_protocol::protocol::{EventMsg, user_message_preview};
 use codex_rollout::{ModelContextScan, ModelContextScanProgress, RolloutItem};
 use codex_thread_store::{ForkBoundary, PreparedFork, ThreadStoreError, ThreadStoreResult};
 
@@ -18,11 +19,19 @@ pub(crate) fn prepare(
     };
     let history_base = (cutoff > 1).then(|| positions[cutoff]);
     let model_context = model_context(history, cutoff)?;
-    Ok(PreparedFork::with_source_revalidation(
-        thread_id,
-        history_base,
-        Arc::new(model_context),
-    ))
+    let preview_before_compaction = if history_base.is_some()
+        && matches!(
+            model_context.as_slice(),
+            [RolloutItem::SessionMeta(_), RolloutItem::Compacted(_), ..]
+        ) {
+        first_user_preview(&history[..cutoff])
+    } else {
+        None
+    };
+    let mut fork =
+        PreparedFork::with_source_revalidation(thread_id, history_base, Arc::new(model_context));
+    fork.preview_before_compaction = preview_before_compaction;
+    Ok(fork)
 }
 
 fn through_turn(history: &[RolloutItem], turn_id: &str) -> ThreadStoreResult<usize> {
@@ -102,4 +111,23 @@ fn model_context(history: &[RolloutItem], cutoff: usize) -> ThreadStoreResult<Ve
     let mut items = scan.finish();
     items.insert(0, RolloutItem::SessionMeta(session_meta));
     Ok(items)
+}
+
+fn first_user_preview(history: &[RolloutItem]) -> Option<String> {
+    history.iter().find_map(|item| match item {
+        RolloutItem::EventMsg {
+            event: EventMsg::UserMessage(user),
+            ..
+        } => user_message_preview(user),
+        RolloutItem::EventMsg {
+            event: EventMsg::ItemCompleted(event),
+            ..
+        } => match &event.item {
+            TurnItem::UserMessage(user) => {
+                user_message_preview(&user.as_legacy_user_message_event())
+            }
+            _ => None,
+        },
+        _ => None,
+    })
 }

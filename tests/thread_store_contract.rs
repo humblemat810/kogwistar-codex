@@ -7,10 +7,10 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::items::{TurnItem, UserMessageItem};
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::{
-    ItemCompletedEvent, ItemStartedEvent, ThreadHistoryMode, TurnAbortReason, TurnAbortedEvent,
-    TurnCompleteEvent, TurnStartedEvent,
+    ItemCompletedEvent, ItemStartedEvent, MultiAgentVersion, ThreadHistoryMode, TurnAbortReason,
+    TurnAbortedEvent, TurnCompleteEvent, TurnStartedEvent,
 };
-use codex_rollout::{ResponseItemEnvelope, RolloutItem};
+use codex_rollout::{CompactedItem, CompactionResumeMetadata, ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
     AppendThreadItemsParams, ArchiveThreadParams, DeleteThreadParams, ForkBoundary,
     LoadThreadHistoryParams, OriginalHistoryRequest, PrepareForkParams,
@@ -53,6 +53,62 @@ fn completed_turn(turn_id: &str) -> RolloutItem {
         }),
         metadata: None,
     }
+}
+
+fn completed_user_message(
+    thread_id: codex_protocol::ThreadId,
+    item_id: &str,
+    text: &str,
+) -> RolloutItem {
+    RolloutItem::EventMsg {
+        event: codex_protocol::protocol::EventMsg::ItemCompleted(ItemCompletedEvent {
+            thread_id,
+            turn_id: "turn-one".to_owned(),
+            item: TurnItem::UserMessage(UserMessageItem {
+                id: item_id.to_owned(),
+                client_id: None,
+                content: vec![codex_protocol::user_input::UserInput::Text {
+                    text: text.to_owned(),
+                    text_elements: Vec::new(),
+                }],
+            }),
+            content_token_count: None,
+            started_at_ms: Some(11_000),
+            completed_at_ms: 12_000,
+        }),
+        metadata: None,
+    }
+}
+
+fn compaction(
+    replacement_history: Option<Vec<ResponseItemEnvelope>>,
+    multi_agent_version: Option<MultiAgentVersion>,
+) -> RolloutItem {
+    let resume_metadata = multi_agent_version.map(|version| CompactionResumeMetadata {
+        next_item_ordinal: None,
+        rejected_audio_file_ids: Default::default(),
+        spawn_environment_grant: None,
+        dynamic_tools: None,
+        observation_clock_floor_ms: None,
+        multi_agent_version: Some(version),
+        last_started_turn_id: None,
+        turn_attribution: None,
+        previous_turn_settings: None,
+    });
+    RolloutItem::Compacted(Box::new(CompactedItem {
+        message: "compacted".to_owned(),
+        replacement_history,
+        guardian_history: None,
+        retained_context: None,
+        mcp_resource_origins: None,
+        window_number: Some(1),
+        first_window_id: None,
+        previous_window_id: None,
+        window_id: None,
+        compaction_response_id: None,
+        latest_token_usage_record: None,
+        resume_metadata,
+    }))
 }
 
 #[tokio::test]
@@ -687,6 +743,105 @@ async fn prepare_fork_rejects_invalid_sources_and_revalidates_deleted_source() {
             .unwrap(),
         ThreadStoreError::ThreadNotFound { .. }
     ));
+}
+
+#[tokio::test]
+async fn prepare_fork_recovers_compaction_preview_and_runtime_version() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let source = thread_id(630);
+    let mut created = create_thread_params(source);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: source,
+            items: vec![
+                completed_user_message(source, "opening-message", "opening question"),
+                started_turn(source, "turn-one"),
+                completed_turn("turn-one"),
+                compaction(Some(Vec::new()), Some(MultiAgentVersion::V2)),
+                started_turn(source, "turn-two"),
+                completed_turn("turn-two"),
+            ],
+        })
+        .await
+        .unwrap();
+
+    let latest = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    assert_eq!(latest.model_context.len(), 4);
+    assert!(matches!(
+        latest.model_context.get(1),
+        Some(RolloutItem::Compacted(_))
+    ));
+    assert_eq!(
+        latest.preview_before_compaction.as_deref(),
+        Some("opening question")
+    );
+    let Some(RolloutItem::SessionMeta(session_meta)) = latest.model_context.first() else {
+        panic!("expected session metadata");
+    };
+    assert_eq!(
+        session_meta.meta.multi_agent_version,
+        Some(MultiAgentVersion::V2)
+    );
+
+    let before_compaction = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::ThroughTurn("turn-one".to_owned()),
+        })
+        .await
+        .unwrap();
+    assert!(before_compaction.preview_before_compaction.is_none());
+    let Some(RolloutItem::SessionMeta(session_meta)) = before_compaction.model_context.first()
+    else {
+        panic!("expected session metadata");
+    };
+    assert_eq!(session_meta.meta.multi_agent_version, None);
+}
+
+#[tokio::test]
+async fn prepare_fork_with_incomplete_compaction_keeps_full_replay() {
+    let store = KogwistarThreadStore::new(backend(), "workspace-a");
+    let source = thread_id(631);
+    let mut created = create_thread_params(source);
+    created.history_mode = ThreadHistoryMode::Paginated;
+    store.create_thread(created).await.unwrap();
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id: source,
+            items: vec![
+                completed_user_message(source, "opening-message", "opening question"),
+                compaction(None, None),
+                started_turn(source, "turn-one"),
+                completed_turn("turn-one"),
+            ],
+        })
+        .await
+        .unwrap();
+
+    let prepared = store
+        .prepare_fork(PrepareForkParams {
+            thread_id: source,
+            boundary: ForkBoundary::Latest,
+        })
+        .await
+        .unwrap();
+    assert_eq!(prepared.model_context.len(), 5);
+    assert!(matches!(
+        prepared.model_context.get(1),
+        Some(RolloutItem::EventMsg {
+            event: codex_protocol::protocol::EventMsg::ItemCompleted(_),
+            ..
+        })
+    ));
+    assert!(prepared.preview_before_compaction.is_none());
 }
 
 #[tokio::test]
