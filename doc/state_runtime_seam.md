@@ -20,6 +20,8 @@ modified to hide this constraint.
 - Insert and replace goals, apply partial updates, and enforce expected goal IDs.
 - Pause and usage-limit active goals, and account in-flight usage through all
   Codex accounting modes.
+- Read and update per-thread unread positions, compare client revisions, and
+  dedupe terminal attention events without materializing missing threads.
 - Delete a goal while returning the previous snapshot.
 - Preserve and clear continuation deferrals.
 - Isolate event namespaces by workspace and thread.
@@ -38,6 +40,6 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
-- Projects, logs, read state, and the other concrete `StateRuntime` surfaces.
+- Projects, logs, and the other concrete `StateRuntime` surfaces.
 - A real Codex call-boundary facade with an end-to-end consumer, rather than an
   adapter-only claim of completed `StateRuntime` replacement.

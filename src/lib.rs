@@ -13,6 +13,7 @@ mod history_projection;
 mod model_id_store;
 mod original_history;
 mod queue_store;
+mod read_state_store;
 mod store;
 mod thread_store;
 
@@ -26,4 +27,5 @@ pub use history_memory::{
 };
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use queue_store::KogwistarQueueStore;
+pub use read_state_store::KogwistarReadStateStore;
 pub use thread_store::KogwistarThreadStore;

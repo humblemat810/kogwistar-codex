@@ -33,6 +33,9 @@ compatibility layer and does not redefine Codex interfaces.
   path. Checkpoint plus event-tail recovery is verified against full replay.
   The remaining concrete `StateRuntime` integration seam is described in
   [`doc/state_runtime_seam.md`](doc/state_runtime_seam.md).
+- `KogwistarReadStateStore` keeps per-thread unread positions and terminal-event
+  dedupe keys in the same event/checkpoint model. Revision conflicts, attention
+  dedupe, missing-thread behavior, and stale-checkpoint recovery are covered.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with
