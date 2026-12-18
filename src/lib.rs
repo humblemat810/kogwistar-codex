@@ -12,6 +12,7 @@ mod history_memory;
 mod history_projection;
 mod model_id_store;
 mod original_history;
+mod project_store;
 mod queue_store;
 mod read_state_store;
 mod store;
@@ -26,6 +27,7 @@ pub use history_memory::{
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
 pub use model_id_store::KogwistarSessionModelIdStore;
+pub use project_store::KogwistarProjectStore;
 pub use queue_store::KogwistarQueueStore;
 pub use read_state_store::KogwistarReadStateStore;
 pub use thread_store::KogwistarThreadStore;

@@ -22,6 +22,8 @@ modified to hide this constraint.
   Codex accounting modes.
 - Read and update per-thread unread positions, compare client revisions, and
   dedupe terminal attention events without materializing missing threads.
+- Create, update, move, list, and delete projects with idempotency keys, roots,
+  recency-aware pagination, and thread assignment cleanup.
 - Delete a goal while returning the previous snapshot.
 - Preserve and clear continuation deferrals.
 - Isolate event namespaces by workspace and thread.
@@ -40,6 +42,6 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
-- Projects, logs, and the other concrete `StateRuntime` surfaces.
+- Logs and the other concrete `StateRuntime` surfaces.
 - A real Codex call-boundary facade with an end-to-end consumer, rather than an
   adapter-only claim of completed `StateRuntime` replacement.

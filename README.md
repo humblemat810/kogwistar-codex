@@ -36,6 +36,9 @@ compatibility layer and does not redefine Codex interfaces.
 - `KogwistarReadStateStore` keeps per-thread unread positions and terminal-event
   dedupe keys in the same event/checkpoint model. Revision conflicts, attention
   dedupe, missing-thread behavior, and stale-checkpoint recovery are covered.
+- `KogwistarProjectStore` provides project CRUD, idempotency keys, roots,
+  position/recency pagination, thread assignment, and deletion cleanup. Registry
+  replay drives both position ordering and recency-cursor transitions.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with
