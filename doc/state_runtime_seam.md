@@ -24,6 +24,8 @@ modified to hide this constraint.
   dedupe terminal attention events without materializing missing threads.
 - Create, update, move, list, and delete projects with idempotency keys, roots,
   recency-aware pagination, and thread assignment cleanup.
+- Insert and query logs, evaluate filters, format feedback tails, and enforce
+  per-thread and per-process retention through canonical append/prune events.
 - Delete a goal while returning the previous snapshot.
 - Preserve and clear continuation deferrals.
 - Isolate event namespaces by workspace and thread.
@@ -42,6 +44,7 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
-- Logs and the other concrete `StateRuntime` surfaces.
+- Legacy log-database reads, periodic maintenance, and the other concrete
+  `StateRuntime` surfaces.
 - A real Codex call-boundary facade with an end-to-end consumer, rather than an
   adapter-only claim of completed `StateRuntime` replacement.

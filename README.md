@@ -39,6 +39,8 @@ compatibility layer and does not redefine Codex interfaces.
 - `KogwistarProjectStore` provides project CRUD, idempotency keys, roots,
   position/recency pagination, thread assignment, and deletion cleanup. Registry
   replay drives both position ordering and recency-cursor transitions.
+- `KogwistarLogStore` stores append/prune events for filtered log queries,
+  feedback-tail formatting, per-partition retention, and replay-backed recovery.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with

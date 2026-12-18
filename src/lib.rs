@@ -10,6 +10,7 @@ mod goal_store;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
+mod log_store;
 mod model_id_store;
 mod original_history;
 mod project_store;
@@ -26,6 +27,7 @@ pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
+pub use log_store::KogwistarLogStore;
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;
 pub use queue_store::KogwistarQueueStore;
