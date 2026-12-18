@@ -26,7 +26,7 @@ The architecture decision was grounded against these repository revisions:
 - OpenAI Codex: openai/codex at cc02805fc5bdf6690c3aae14678d5785c55909f8.
 - Kogwistar Core: e9673aa70ec933d1f4a8d33b35d31322329d4011.
 - Kogwistar Agent: c9385da3f8069d0730bc667845f77cf3cdcc9f1e.
-- kg-doc-parser: 5cdba22521d8d7babcc81232c2aca90cd8a4772c.
+- kg-doc-parser: 92b8f80088a435d104c561d032b8390376c3a095.
 - Kogwistar LLM-Wiki: 1200610a1a71cd2c4151f5aac6e30c230ba13863.
 
 Contract tests must be re-pinned when these upstream revisions change.
@@ -91,8 +91,9 @@ traits nor provided a Codex integration point.
   pending-input queue trait. The current process-local backend does not claim
   distributed queue completion or the other four logical queue scopes.
 - Phase 3 - Attachments and Parser: `KogwistarAttachmentStore` is implemented
-  for graph-persisted and ephemeral attachments. Parser integration remains
-  open.
+  for graph-persisted and ephemeral attachments. A pinned Rust parser worker
+  validates page-index Markdown provenance before atomic graph ingestion;
+  OCR, layerwise, provider, and attachment-to-parser wiring remain open.
 - Phase 4 - Memory and Compaction: not implemented.
 - Phase 5 - Governed Agent Execution: not implemented.
 - Phase 6 - Optional Orchestration Replacement: not implemented.

@@ -28,6 +28,7 @@ md5 = "0.7"
 rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "f68d901718a0df0d05ac8d205bc883d93f09aa3e", version = "=3.12.1", default-features = false, features = ["client", "server", "transport-io", "macros", "reqwest", "transport-streamable-http-client-reqwest"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "io-std", "io-util", "macros", "process", "fs", "time"] }
 uuid = { version = "1", features = ["v4", "v7"] }

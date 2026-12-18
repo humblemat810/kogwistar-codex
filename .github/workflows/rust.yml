@@ -17,7 +17,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --check
+      - name: Check parser worker formatting
+        run: cargo fmt --manifest-path parser-worker/Cargo.toml --check
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: Build and lint parser worker
+        run: |
+          CARGO_TARGET_DIR=target/parser-worker cargo build --manifest-path parser-worker/Cargo.toml
+          CARGO_TARGET_DIR=target/parser-worker cargo clippy --manifest-path parser-worker/Cargo.toml -- -D warnings
       - name: Run contract tests
         run: cargo test --all-targets

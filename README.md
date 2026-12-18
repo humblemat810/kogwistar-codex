@@ -16,6 +16,10 @@ compatibility layer and does not redefine Codex interfaces.
 - `KogwistarAttachmentStore` implements Codex `AttachmentStore` for persistent
   graph attachments, ephemeral inline content, metadata resolution, and
   missing-reference behavior.
+- `KogwistarDocumentParser` calls the pinned kg-doc-parser through an isolated
+  Rust worker, validates tree identity, hierarchy, and source spans, then
+  atomically writes stable Kogwistar nodes and containment edges. Repeated
+  ingestion is graph-idempotent and tampered evidence fails before writes.
 - `KogwistarThreadStore` currently supports legacy and paginated thread creation, raw
   rollout append, resume/replay, history loading, and basic reads through
   Kogwistar thread nodes, item nodes, and lineage edges. Metadata patches,
@@ -56,8 +60,9 @@ compatibility layer and does not redefine Codex interfaces.
   returned 17 canonical history items at revision 15; see
   [`doc/core_write_through_experiment.md`](doc/core_write_through_experiment.md).
 
-The verified backend is Kogwistar `InMemoryStore`. Full `StateRuntime`, parser,
-memory, compaction, governed execution, PostgreSQL,
+The verified backend is Kogwistar `InMemoryStore`. Full `StateRuntime`, complete
+OCR/layerwise/provider ingestion, remaining memory lifecycle, compaction,
+governed execution, PostgreSQL,
 and cross-process distributed authority remain open. See the
 [Codex replacement tracklist](doc/codex_replacement_tracklist.md) before
 treating any ADR phase as complete.
@@ -69,6 +74,8 @@ treating any ADR phase as complete.
   locally by `scripts/vendor-codex.sh`.
 - Kogwistar store crates at
   `e9673aa70ec933d1f4a8d33b35d31322329d4011`, imported directly from GitHub.
+- kg-doc-parser at `92b8f80088a435d104c561d032b8390376c3a095`, built as the
+  isolated `parser-worker` binary to avoid Codex's SQLite native-link conflict.
 
 Vendor Codex on Linux, macOS, or WSL:
 
@@ -87,12 +94,15 @@ git -C vendor/openai-codex checkout --detach cc02805fc5bdf6690c3aae14678d5785c55
 
 ```bash
 cargo fmt --check
+cargo fmt --manifest-path parser-worker/Cargo.toml --check
 cargo clippy --all-targets -- -D warnings
+CARGO_TARGET_DIR=target/parser-worker cargo build --manifest-path parser-worker/Cargo.toml
+CARGO_TARGET_DIR=target/parser-worker cargo clippy --manifest-path parser-worker/Cargo.toml -- -D warnings
 cargo test --all-targets
 ```
 
-The frozen batches pass 59/59 on Linux. GitHub Actions runs the same three
-commands after vendoring Codex.
+The frozen batches pass 61/61 on Linux. GitHub Actions runs the same main-crate
+and worker checks after vendoring Codex.
 
 Native Windows compilation is currently blocked by an upstream Codex PTY
 type mismatch, not by these adapters. The reproduction and suggested upstream

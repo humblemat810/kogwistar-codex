@@ -1,0 +1,12 @@
+[package]
+name = "kogwistar-codex-parser-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+anyhow = "1"
+kg-doc-parser = { git = "https://github.com/humblemat810/kg-doc-parser.git", rev = "92b8f80088a435d104c561d032b8390376c3a095" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

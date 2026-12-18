@@ -5,6 +5,7 @@
 
 mod agent_graph_store;
 mod attachment_store;
+mod document_parser;
 mod fork_preparation;
 mod goal_store;
 mod history_mcp;
@@ -23,6 +24,10 @@ mod thread_store;
 
 pub use agent_graph_store::KogwistarAgentGraphStore;
 pub use attachment_store::KogwistarAttachmentStore;
+pub use document_parser::{
+    DocumentIngestReport, DocumentParserError, HydratedTextPointer, KogwistarDocumentParser,
+    ParsedDocument, SemanticNode,
+};
 pub use goal_store::KogwistarGoalStore;
 pub use history_mcp::KogwistarHistoryMcpServer;
 pub use history_memory::{
