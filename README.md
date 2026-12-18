@@ -46,8 +46,8 @@ compatibility layer and does not redefine Codex interfaces.
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with
   deterministic lexical vectors. OpenAI-compatible embeddings have
-  authenticated HTTP, timeout, and response-validation coverage. LLM-Wiki API
-  integration remains open.
+  authenticated HTTP, timeout, and response-validation coverage. The LLM-Wiki
+  client performs authenticated MCP `memory_recall` and `memory_capture` calls.
 - `kogwistar_codex` is a custom ThreadManager binary that injects
   `KogwistarThreadStore`, `KogwistarAgentGraphStore`, and
   `KogwistarAttachmentStore` directly into Codex. Its real-turn experiment

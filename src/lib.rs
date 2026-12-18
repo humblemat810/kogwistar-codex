@@ -10,6 +10,7 @@ mod goal_store;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
+mod llm_wiki_client;
 mod log_store;
 mod model_id_store;
 mod original_history;
@@ -27,6 +28,7 @@ pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
+pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::KogwistarLogStore;
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;

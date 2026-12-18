@@ -25,18 +25,20 @@ chrono = { version = "0.4", features = ["serde"] }
 kogwistar-store = { git = "https://github.com/humblemat810/kogwistar.git", rev = "e9673aa70ec933d1f4a8d33b35d31322329d4011" }
 kogwistar-store-memory = { git = "https://github.com/humblemat810/kogwistar.git", rev = "e9673aa70ec933d1f4a8d33b35d31322329d4011" }
 md5 = "0.7"
-rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "f68d901718a0df0d05ac8d205bc883d93f09aa3e", version = "=3.12.1", default-features = false, features = ["client", "server", "transport-io", "macros"] }
+rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "f68d901718a0df0d05ac8d205bc883d93f09aa3e", version = "=3.12.1", default-features = false, features = ["client", "server", "transport-io", "macros", "reqwest", "transport-streamable-http-client-reqwest"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["sync", "io-std", "io-util", "macros", "process", "fs", "time"] }
 uuid = { version = "1", features = ["v4", "v7"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rand = "0.9"
 
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+axum = "0.8"
+http = "1"
 
 # Path dependencies do not inherit Codex's workspace patches. Keep these
 # reviewed forks aligned with vendor/openai-codex/codex-rs/Cargo.toml.
