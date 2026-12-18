@@ -80,6 +80,44 @@ impl LlmWikiMemoryClient {
         self.call("memory_capture", arguments).await
     }
 
+    pub async fn review(
+        &self,
+        workspace_id: &str,
+        kind: Option<&str>,
+        confidence: Option<&str>,
+        lifecycle_status: Option<&str>,
+        limit: usize,
+        stream_ids: &[String],
+    ) -> Result<Value, LlmWikiMemoryError> {
+        let mut arguments = Map::new();
+        arguments.insert(
+            "workspace_id".to_owned(),
+            Value::String(workspace_id.to_owned()),
+        );
+        if let Some(kind) = kind {
+            arguments.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        }
+        if let Some(confidence) = confidence {
+            arguments.insert(
+                "confidence".to_owned(),
+                Value::String(confidence.to_owned()),
+            );
+        }
+        if let Some(lifecycle_status) = lifecycle_status {
+            arguments.insert(
+                "lifecycle_status".to_owned(),
+                Value::String(lifecycle_status.to_owned()),
+            );
+        }
+        arguments.insert("limit".to_owned(), Value::from(limit));
+        arguments.insert(
+            "stream_ids".to_owned(),
+            serde_json::to_value(stream_ids)
+                .map_err(|error| LlmWikiMemoryError::Response(error.to_string()))?,
+        );
+        self.call("memory_review", arguments).await
+    }
+
     async fn call(
         &self,
         name: &str,

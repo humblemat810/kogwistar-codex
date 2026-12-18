@@ -47,7 +47,8 @@ compatibility layer and does not redefine Codex interfaces.
   same path over MCP; the isolated live Codex experiment passes with
   deterministic lexical vectors. OpenAI-compatible embeddings have
   authenticated HTTP, timeout, and response-validation coverage. The LLM-Wiki
-  client performs authenticated MCP `memory_recall` and `memory_capture` calls.
+  client performs authenticated MCP `memory_recall`, `memory_review`, and
+  `memory_capture` calls. Bounded evidence extraction feeds the same client.
 - `kogwistar_codex` is a custom ThreadManager binary that injects
   `KogwistarThreadStore`, `KogwistarAgentGraphStore`, and
   `KogwistarAttachmentStore` directly into Codex. Its real-turn experiment

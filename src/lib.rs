@@ -12,6 +12,7 @@ mod history_memory;
 mod history_projection;
 mod llm_wiki_client;
 mod log_store;
+mod memory_pipeline;
 mod model_id_store;
 mod original_history;
 mod project_store;
@@ -30,6 +31,7 @@ pub use history_memory::{
 };
 pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::KogwistarLogStore;
+pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryPipelineError};
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;
 pub use queue_store::KogwistarQueueStore;

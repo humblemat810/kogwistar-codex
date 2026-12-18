@@ -16,6 +16,7 @@ two log-state tests bring it to 51. New
 one log-maintenance test brings it to 52. New
 two embedding-provider tests bring it to 54. New
 two LLM-Wiki client tests bring it to 56. New
+two memory-review/extraction tests bring it to 58. New
 tests after this freeze require a reproduced regression or an explicit
 contract change.
 
@@ -83,6 +84,11 @@ The LLM-Wiki client slice freezes two tests before implementation:
 `llm_wiki_client_surfaces_tool_and_transport_errors`.
 Baseline: `LlmWikiMemoryClient` is absent, so these selectors are not runnable.
 
+The memory-review/extraction slice freezes two tests before implementation:
+`llm_wiki_client_review_forwards_filters_and_returns_records` and
+`memory_pipeline_extracts_bounded_evidence_and_captures`.
+Baseline: review and pipeline extraction are absent, so these selectors are not runnable.
+
 | Selector | Result |
 |---|---|
 | `tests/agent_graph_store_contract.rs::upsert_reparents_one_child_and_filters_status` | PASS |
@@ -122,6 +128,8 @@ Baseline: `LlmWikiMemoryClient` is absent, so these selectors are not runnable.
 | `tests/embedding_provider_contract.rs::openai_embedder_rejects_http_empty_non_numeric_and_timeout_failures` | PASS |
 | `tests/llm_wiki_client_contract.rs::llm_wiki_client_recalls_and_captures_through_real_mcp_transport` | PASS |
 | `tests/llm_wiki_client_contract.rs::llm_wiki_client_surfaces_tool_and_transport_errors` | PASS |
+| `tests/llm_wiki_client_contract.rs::llm_wiki_client_review_forwards_filters_and_returns_records` | PASS |
+| `tests/llm_wiki_client_contract.rs::memory_pipeline_extracts_bounded_evidence_and_captures` | PASS |
 | `tests/thread_store_contract.rs::create_persists_parent_and_fork_as_kogwistar_edges` | PASS |
 | `tests/thread_store_contract.rs::cloned_stores_preserve_atomic_append_order_and_missing_threads_fail` | PASS |
 | `tests/thread_store_contract.rs::unimplemented_thread_operations_fail_closed` | PASS |
@@ -142,7 +150,7 @@ Baseline: `LlmWikiMemoryClient` is absent, so these selectors are not runnable.
 | `tests/model_id_store_contract.rs::model_ids_are_workspace_isolated` | PASS |
 | `tests/model_id_store_contract.rs::deleting_thread_tombstones_session_model_ids` | PASS |
 
-Validation: `cargo test --all-targets` passed 56/56 on Linux with Rust
+Validation: `cargo test --all-targets` passed 58/58 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -177,13 +185,13 @@ batch.
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, and idempotent maintenance PASS; legacy log reads, scheduler ownership, and the concrete Codex runtime seam OPEN. See `doc/state_runtime_seam.md` |
-| CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, and LLM-Wiki MCP recall/capture PASS; two-phase extraction and consolidation remain OPEN |
+| CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, LLM-Wiki MCP recall/review/capture, and bounded evidence extraction PASS; consolidation remain OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | OPEN: parser and Agent governance not started; Agent Suite is optional orchestration only, not a storage prerequisite |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 56/56 passing. No full ADR phase is marked complete, and
+The frozen batches are 58/58 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
