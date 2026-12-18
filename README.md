@@ -45,8 +45,9 @@ compatibility layer and does not redefine Codex interfaces.
 - `KogwistarHistoryMemory` indexes rollout items for vector retrieval with
   canonical documents and related edges. `search_codex_history` exposes the
   same path over MCP; the isolated live Codex experiment passes with
-  deterministic lexical vectors. Provider-backed embeddings and LLM-Wiki API
-  integration remain open.
+  deterministic lexical vectors. OpenAI-compatible embeddings have
+  authenticated HTTP, timeout, and response-validation coverage. LLM-Wiki API
+  integration remains open.
 - `kogwistar_codex` is a custom ThreadManager binary that injects
   `KogwistarThreadStore`, `KogwistarAgentGraphStore`, and
   `KogwistarAttachmentStore` directly into Codex. Its real-turn experiment

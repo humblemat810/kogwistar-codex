@@ -9,6 +9,7 @@ use kogwistar_store::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::store::{EDGES_TABLE, NODES_TABLE, is_tombstoned, mutation, read_records, scope};
@@ -84,16 +85,38 @@ pub struct OpenAiCompatibleEmbedder {
 }
 
 impl OpenAiCompatibleEmbedder {
+    pub fn new(base_url: &str, api_key: &str, model: &str) -> Result<Self, HistoryMemoryError> {
+        Self::with_timeout(base_url, api_key, model, Duration::from_secs(15))
+    }
+
+    pub fn with_timeout(
+        base_url: &str,
+        api_key: &str,
+        model: &str,
+        timeout: Duration,
+    ) -> Result<Self, HistoryMemoryError> {
+        if base_url.trim().is_empty() || api_key.is_empty() || model.trim().is_empty() {
+            return Err(HistoryMemoryError::Embedding(
+                "embedding base URL, API key, and model must not be empty".to_owned(),
+            ));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(|error| HistoryMemoryError::Embedding(error.to_string()))?;
+        Ok(Self {
+            client,
+            endpoint: format!("{}/embeddings", base_url.trim_end_matches('/')),
+            api_key: api_key.to_owned(),
+            model: model.to_owned(),
+        })
+    }
+
     pub fn from_env() -> Result<Self, HistoryMemoryError> {
         let base_url = required_env("KOGWISTAR_CODEX_EMBEDDING_BASE_URL")?;
         let api_key = required_env("KOGWISTAR_CODEX_EMBEDDING_API_KEY")?;
         let model = required_env("KOGWISTAR_CODEX_EMBEDDING_MODEL")?;
-        Ok(Self {
-            client: reqwest::Client::new(),
-            endpoint: format!("{}/embeddings", base_url.trim_end_matches('/')),
-            api_key,
-            model,
-        })
+        Self::new(&base_url, &api_key, &model)
     }
 }
 
@@ -118,7 +141,7 @@ impl HistoryEmbedder for OpenAiCompatibleEmbedder {
                 "embedding endpoint returned {status}"
             )));
         }
-        payload["data"][0]["embedding"]
+        let coordinates = payload["data"][0]["embedding"]
             .as_array()
             .ok_or_else(|| {
                 HistoryMemoryError::Embedding(
@@ -133,7 +156,13 @@ impl HistoryEmbedder for OpenAiCompatibleEmbedder {
                     )
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        if coordinates.is_empty() {
+            return Err(HistoryMemoryError::Embedding(
+                "embedding response contains no coordinates".to_owned(),
+            ));
+        }
+        Ok(coordinates)
     }
 }
 
