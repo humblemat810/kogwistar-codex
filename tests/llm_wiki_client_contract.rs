@@ -25,6 +25,7 @@ use serde_json::json;
 struct MockMemoryHandler {
     calls: Arc<Mutex<Vec<(String, JsonObject)>>>,
     fail: bool,
+    review_records: Option<serde_json::Value>,
 }
 
 impl ServerHandler for MockMemoryHandler {
@@ -79,6 +80,12 @@ impl ServerHandler for MockMemoryHandler {
             })
         } else {
             if request.name.as_ref() == "memory_review" {
+                if let Some(records) = &self.review_records {
+                    let text = serde_json::to_string(records).unwrap();
+                    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+                    result.structured_content = Some(records.clone());
+                    return Ok(result.into());
+                }
                 let structured = json!({
                     "status": "ok",
                     "workspace_id": "workspace-a",
@@ -264,5 +271,112 @@ async fn memory_pipeline_extracts_bounded_evidence_and_captures() {
             <= 4_000
     );
     drop(calls);
+    server.abort();
+}
+
+#[tokio::test]
+async fn memory_pipeline_consolidates_duplicate_evidence_records() {
+    let review_records = json!({
+        "status": "ok",
+        "workspace_id": "workspace-a",
+        "enabled": true,
+        "records": [
+            {
+                "memory_id": "memory-old",
+                "session_id": "session-old",
+                "kind": "finding",
+                "statement": "Use Kogwistar",
+                "rationale": "old",
+                "confidence": "verified",
+                "evidence": [{"kind": "source_span", "source_document_id": "doc-old", "excerpt": "old"}],
+                "source_watermark": 1,
+                "created_at_ms": 1
+            },
+            {
+                "memory_id": "memory-new",
+                "session_id": "session-new",
+                "kind": "finding",
+                "statement": "use kogwistar",
+                "rationale": "new",
+                "confidence": "verified",
+                "evidence": [{"kind": "source_span", "source_document_id": "doc-new", "excerpt": "new"}],
+                "source_watermark": 2,
+                "created_at_ms": 2
+            }
+        ],
+        "count": 2
+    });
+    let handler = MockMemoryHandler {
+        review_records: Some(review_records),
+        ..MockMemoryHandler::default()
+    };
+    let calls = handler.calls.clone();
+    let (endpoint, server) = spawn_server(handler).await;
+    let client = LlmWikiMemoryClient::with_timeout(&endpoint, "secret-test", 1).unwrap();
+    let pipeline = KogwistarMemoryPipeline::new(
+        common::backend(),
+        "workspace-a",
+        Arc::new(KeywordEmbedder),
+        client,
+    );
+    let consolidated = pipeline.consolidate_workspace().await.unwrap();
+    assert_eq!(consolidated.len(), 1);
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "memory_review");
+        assert_eq!(calls[1].0, "memory_capture");
+        let record = &calls[1].1;
+        assert!(record.get("memory_id").is_none());
+        assert_eq!(record["statement"], "use kogwistar");
+        assert_eq!(record["lifecycle_status"], "reviewed");
+        assert_eq!(record["source_watermark"], 2);
+        assert_eq!(record["evidence"].as_array().unwrap().len(), 2);
+        assert_eq!(record["metadata"]["consolidated_count"], 2);
+        assert_eq!(record["supersedes_memory_ids"].as_array().unwrap().len(), 2);
+    }
+    server.abort();
+
+    let exact_records = json!({
+        "status": "ok",
+        "workspace_id": "workspace-a",
+        "enabled": true,
+        "records": [
+            {
+                "memory_id": "memory-old",
+                "session_id": "session-old",
+                "kind": "finding",
+                "statement": "same",
+                "confidence": "verified",
+                "evidence": [{"kind": "source_span", "source_document_id": "same-doc", "excerpt": "same"}],
+                "created_at_ms": 1
+            },
+            {
+                "memory_id": "memory-new",
+                "session_id": "session-new",
+                "kind": "finding",
+                "statement": "same",
+                "confidence": "verified",
+                "evidence": [{"kind": "source_span", "source_document_id": "same-doc", "excerpt": "same"}],
+                "created_at_ms": 2
+            }
+        ],
+        "count": 2
+    });
+    let handler = MockMemoryHandler {
+        review_records: Some(exact_records),
+        ..MockMemoryHandler::default()
+    };
+    let calls = handler.calls.clone();
+    let (endpoint, server) = spawn_server(handler).await;
+    let client = LlmWikiMemoryClient::with_timeout(&endpoint, "secret-test", 1).unwrap();
+    let pipeline = KogwistarMemoryPipeline::new(
+        common::backend(),
+        "workspace-a",
+        Arc::new(KeywordEmbedder),
+        client,
+    );
+    assert!(pipeline.consolidate_workspace().await.unwrap().is_empty());
+    assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
 }

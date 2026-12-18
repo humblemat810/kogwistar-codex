@@ -48,7 +48,8 @@ compatibility layer and does not redefine Codex interfaces.
   deterministic lexical vectors. OpenAI-compatible embeddings have
   authenticated HTTP, timeout, and response-validation coverage. The LLM-Wiki
   client performs authenticated MCP `memory_recall`, `memory_review`, and
-  `memory_capture` calls. Bounded evidence extraction feeds the same client.
+  `memory_capture` calls. Bounded evidence extraction and review-backed
+  consolidation feed the same client, excluding review-only IDs on capture.
 - `kogwistar_codex` is a custom ThreadManager binary that injects
   `KogwistarThreadStore`, `KogwistarAgentGraphStore`, and
   `KogwistarAttachmentStore` directly into Codex. Its real-turn experiment
@@ -90,7 +91,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
-The frozen batches pass 20/20 on Linux. GitHub Actions runs the same three
+The frozen batches pass 59/59 on Linux. GitHub Actions runs the same three
 commands after vendoring Codex.
 
 Native Windows compilation is currently blocked by an upstream Codex PTY
