@@ -13,6 +13,7 @@ two goal-accounting tests bring it to 45. New
 two read-state tests bring it to 47. New
 two project-state tests bring it to 49. New
 two log-state tests bring it to 51. New
+one log-maintenance test brings it to 52. New
 tests after this freeze require a reproduced regression or an explicit
 contract change.
 
@@ -66,6 +67,10 @@ The log-state slice freezes two tests before implementation:
 `log_partition_retention_and_stale_checkpoint_replay`.
 Baseline: `KogwistarLogStore` is absent, so these selectors are not runnable.
 
+The log-maintenance slice freezes one test before implementation:
+`log_maintenance_pruning_is_idempotent_across_partitions`.
+Baseline: `prune_logs` is absent, so this selector is not runnable.
+
 | Selector | Result |
 |---|---|
 | `tests/agent_graph_store_contract.rs::upsert_reparents_one_child_and_filters_status` | PASS |
@@ -100,6 +105,7 @@ Baseline: `KogwistarLogStore` is absent, so these selectors are not runnable.
 | `tests/project_store_contract.rs::project_list_recency_cursor_and_stale_checkpoint_replay` | PASS |
 | `tests/log_store_contract.rs::log_insert_query_filters_feedback_and_max_id` | PASS |
 | `tests/log_store_contract.rs::log_partition_retention_and_stale_checkpoint_replay` | PASS |
+| `tests/log_store_contract.rs::log_maintenance_pruning_is_idempotent_across_partitions` | PASS |
 | `tests/thread_store_contract.rs::create_persists_parent_and_fork_as_kogwistar_edges` | PASS |
 | `tests/thread_store_contract.rs::cloned_stores_preserve_atomic_append_order_and_missing_threads_fail` | PASS |
 | `tests/thread_store_contract.rs::unimplemented_thread_operations_fail_closed` | PASS |
@@ -120,7 +126,7 @@ Baseline: `KogwistarLogStore` is absent, so these selectors are not runnable.
 | `tests/model_id_store_contract.rs::model_ids_are_workspace_isolated` | PASS |
 | `tests/model_id_store_contract.rs::deleting_thread_tombstones_session_model_ids` | PASS |
 
-Validation: `cargo test --all-targets` passed 51/51 on Linux with Rust
+Validation: `cargo test --all-targets` passed 52/52 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -151,14 +157,14 @@ batch.
 | CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
-| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, and log filters/feedback/retention PASS; legacy log reads, periodic maintenance, and the concrete Codex runtime seam OPEN. See `doc/state_runtime_seam.md` |
+| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, and idempotent maintenance PASS; legacy log reads, scheduler ownership, and the concrete Codex runtime seam OPEN. See `doc/state_runtime_seam.md` |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, and live Codex lexical-vector PASS; provider-backed embeddings and LLM-Wiki API integration OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | OPEN: parser and Agent governance not started; Agent Suite is optional orchestration only, not a storage prerequisite |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 51/51 passing. No full ADR phase is marked complete, and
+The frozen batches are 52/52 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.

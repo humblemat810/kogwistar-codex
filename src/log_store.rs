@@ -68,6 +68,21 @@ impl<S: EventWriteStore + ProjectionWriteStore + 'static> KogwistarLogStore<S> {
         self.write_checkpoint(expected_checkpoint, latest_seq).await
     }
 
+    pub async fn prune_logs(&self) -> Result<usize> {
+        let _guard = self.operation_lock.lock().await;
+        let expected_checkpoint = self.checkpoint().await?;
+        let prunes = pruned_partitions(self.replay().await?);
+        let prune_count = prunes.len();
+        for prune in prunes {
+            self.append("log.prune", serde_json::to_value(prune)?)
+                .await?;
+        }
+        let latest_seq = self.store.latest_event_seq(&self.namespace()).await?;
+        self.write_checkpoint(expected_checkpoint, latest_seq)
+            .await?;
+        Ok(prune_count)
+    }
+
     pub async fn query_logs(&self, query: &LogQuery) -> Result<Vec<LogRow>> {
         let mut logs = self
             .replay()

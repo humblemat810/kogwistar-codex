@@ -133,3 +133,42 @@ async fn log_partition_retention_and_stale_checkpoint_replay() {
     store.rebuild_log_projection().await.unwrap();
     assert_eq!(store.checkpoint_seq().await.unwrap(), Some(1_002));
 }
+
+#[tokio::test]
+async fn log_maintenance_pruning_is_idempotent_across_partitions() {
+    let store = KogwistarLogStore::new(common::backend(), "workspace-a");
+    let threaded = (0..=1_000)
+        .map(|index| entry(index, "INFO", Some("thread-one"), Some("process-one"), "x"))
+        .collect::<Vec<_>>();
+    let threadless = (0..=1_000)
+        .map(|index| entry(index, "INFO", None, Some("process-one"), "x"))
+        .collect::<Vec<_>>();
+    store.insert_logs(&threaded).await.unwrap();
+    store.insert_logs(&threadless).await.unwrap();
+    let before = store.checkpoint_seq().await.unwrap();
+    assert_eq!(store.prune_logs().await.unwrap(), 0);
+    assert_eq!(store.prune_logs().await.unwrap(), 0);
+    assert_eq!(store.checkpoint_seq().await.unwrap(), before);
+    assert_eq!(
+        store
+            .query_logs(&LogQuery {
+                thread_ids: vec!["thread-one".to_owned()],
+                ..LogQuery::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+        1_000
+    );
+    assert_eq!(
+        store
+            .query_logs(&LogQuery {
+                include_threadless: true,
+                ..LogQuery::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+        1_000
+    );
+}

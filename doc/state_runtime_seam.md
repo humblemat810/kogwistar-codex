@@ -26,6 +26,8 @@ modified to hide this constraint.
   recency-aware pagination, and thread assignment cleanup.
 - Insert and query logs, evaluate filters, format feedback tails, and enforce
   per-thread and per-process retention through canonical append/prune events.
+- Re-run the same pruning operation at startup or from an external scheduler;
+  repeated maintenance is idempotent across thread and process partitions.
 - Delete a goal while returning the previous snapshot.
 - Preserve and clear continuation deferrals.
 - Isolate event namespaces by workspace and thread.
@@ -44,7 +46,7 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
-- Legacy log-database reads, periodic maintenance, and the other concrete
+- Legacy log-database reads, scheduler ownership, and the other concrete
   `StateRuntime` surfaces.
 - A real Codex call-boundary facade with an end-to-end consumer, rather than an
   adapter-only claim of completed `StateRuntime` replacement.
