@@ -213,6 +213,8 @@ current 61-test
 batch.
 The current 63-test attachment batch passed 63/63 on Linux with Rust
 1.100.1 via `cargo test --all-targets` with both `cargo fmt --check` gates.
+GitHub Actions run 50549710078 passed all steps on `ubuntu-latest` for the
+same 63-test attachment batch.
 
 ## Integration Items
 
