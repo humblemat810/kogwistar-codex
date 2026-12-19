@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use codex_attachment_store::AttachmentStoreError;
 use kogwistar_store::{GraphMutationStore, GraphRecord, GraphScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +13,7 @@ use thiserror::Error;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use crate::attachment_store::{KogwistarAttachmentStore, MarkdownAttachment};
 use crate::store::{metadata, mutation, scope};
 
 pub const PARSER_REVISION: &str = "92b8f80088a435d104c561d032b8390376c3a095";
@@ -70,6 +72,8 @@ pub enum DocumentParserError {
     Parse(String),
     #[error("document parser output validation failed: {0}")]
     Validation(String),
+    #[error(transparent)]
+    Attachment(#[from] AttachmentStoreError),
     #[error("document graph store failed: {0}")]
     Store(String),
 }
@@ -86,14 +90,18 @@ pub struct DocumentIngestReport {
 pub struct KogwistarDocumentParser<S> {
     store: Arc<S>,
     scope: GraphScope,
+    attachments: KogwistarAttachmentStore<S>,
     parser_binary: PathBuf,
 }
 
 impl<S> KogwistarDocumentParser<S> {
     pub fn new(store: Arc<S>, workspace_id: impl Into<String>) -> Self {
+        let workspace_id = workspace_id.into();
+        let attachments = KogwistarAttachmentStore::new(Arc::clone(&store), workspace_id.clone());
         Self {
             store,
-            scope: scope(&workspace_id.into()),
+            scope: scope(&workspace_id),
+            attachments,
             parser_binary: default_parser_binary(),
         }
     }
@@ -103,9 +111,12 @@ impl<S> KogwistarDocumentParser<S> {
         workspace_id: impl Into<String>,
         parser_binary: impl Into<PathBuf>,
     ) -> Self {
+        let workspace_id = workspace_id.into();
+        let attachments = KogwistarAttachmentStore::new(Arc::clone(&store), workspace_id.clone());
         Self {
             store,
-            scope: scope(&workspace_id.into()),
+            scope: scope(&workspace_id),
+            attachments,
             parser_binary: parser_binary.into(),
         }
     }
@@ -128,7 +139,7 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
         raw_text: &str,
     ) -> Result<DocumentIngestReport, DocumentParserError> {
         let parsed = parse_markdown_at(&self.parser_binary, document_id, title, raw_text).await?;
-        self.ingest_parsed_markdown(document_id, raw_text, parsed)
+        self.ingest_parsed(document_id, raw_text, parsed, None)
             .await
     }
 
@@ -137,6 +148,38 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
         document_id: &str,
         raw_text: &str,
         parsed: ParsedDocument,
+    ) -> Result<DocumentIngestReport, DocumentParserError> {
+        self.ingest_parsed(document_id, raw_text, parsed, None)
+            .await
+    }
+
+    pub async fn ingest_markdown_attachment(
+        &self,
+        file_id: &str,
+    ) -> Result<DocumentIngestReport, DocumentParserError> {
+        let attachment = self.attachments.read_markdown_document(file_id).await?;
+        let parsed = parse_markdown_at(
+            &self.parser_binary,
+            &attachment.file_id,
+            &attachment.title,
+            &attachment.text,
+        )
+        .await?;
+        self.ingest_parsed(
+            &attachment.file_id,
+            &attachment.text,
+            parsed,
+            Some(&attachment),
+        )
+        .await
+    }
+
+    async fn ingest_parsed(
+        &self,
+        document_id: &str,
+        raw_text: &str,
+        parsed: ParsedDocument,
+        attachment: Option<&MarkdownAttachment>,
     ) -> Result<DocumentIngestReport, DocumentParserError> {
         if document_id.trim().is_empty() || raw_text.trim().is_empty() {
             return Err(DocumentParserError::Validation(
@@ -196,6 +239,10 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
                     ("source_format".to_owned(), json!("markdown")),
                     ("source_sha256".to_owned(), json!(source_sha256)),
                     (
+                        "source_attachment_id".to_owned(),
+                        json!(attachment.map(|attachment| attachment.file_id.as_str())),
+                    ),
+                    (
                         "source_span_count".to_owned(),
                         json!(
                             node.node.total_content_pointers.len()
@@ -229,12 +276,37 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
                     ("relation".to_owned(), json!("contains")),
                     ("source_format".to_owned(), json!("markdown")),
                     ("source_sha256".to_owned(), json!(source_sha256)),
+                    (
+                        "source_attachment_id".to_owned(),
+                        json!(attachment.map(|attachment| attachment.file_id.as_str())),
+                    ),
                 ]),
                 embedding: None,
             };
             mutations.push(mutation(&self.scope, "edge", "REPLACE", record));
         }
-        let edge_count = nodes.len().saturating_sub(1);
+        if let Some(attachment) = attachment {
+            let record = GraphRecord {
+                id: graph_attachment_edge_id(document_id, &attachment.record_id),
+                document: None,
+                metadata: metadata([
+                    ("codex_kind".to_owned(), json!(DOCUMENT_EDGE_KIND)),
+                    ("schema_version".to_owned(), json!("codex.document.v1")),
+                    ("document_id".to_owned(), json!(document_id)),
+                    ("parser".to_owned(), json!("kg-doc-parser")),
+                    ("parser_revision".to_owned(), json!(PARSER_REVISION)),
+                    ("source_node_id".to_owned(), json!(root_node_id)),
+                    ("target_node_id".to_owned(), json!(attachment.record_id)),
+                    ("relation".to_owned(), json!("derived_from_attachment")),
+                    ("source_format".to_owned(), json!("markdown")),
+                    ("source_sha256".to_owned(), json!(source_sha256)),
+                    ("source_attachment_id".to_owned(), json!(attachment.file_id)),
+                ]),
+                embedding: None,
+            };
+            mutations.push(mutation(&self.scope, "edge", "REPLACE", record));
+        }
+        let edge_count = nodes.len().saturating_sub(1) + usize::from(attachment.is_some());
         self.store
             .apply_graph_mutations_atomic(mutations)
             .await
@@ -416,6 +488,13 @@ fn graph_edge_id(document_id: &str, parent_node_id: &str, child_node_id: &str) -
     graph_id(
         "codex.document.edge",
         &[document_id, parent_node_id, child_node_id],
+    )
+}
+
+fn graph_attachment_edge_id(document_id: &str, attachment_record_id: &str) -> String {
+    graph_id(
+        "codex.document.attachment_edge",
+        &[document_id, attachment_record_id],
     )
 }
 

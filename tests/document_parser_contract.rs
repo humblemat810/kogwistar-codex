@@ -3,8 +3,13 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use codex_attachment_store::{
+    AttachmentStore, AttachmentStoreErrorKind, ResolveRequest, UploadContent, UploadRequest,
+    UploadResult,
+};
 use kogwistar_codex::{
-    DocumentParserError, HydratedTextPointer, KogwistarDocumentParser, SemanticNode,
+    DocumentParserError, HydratedTextPointer, KogwistarAttachmentStore, KogwistarDocumentParser,
+    SemanticNode,
 };
 use kogwistar_store::{
     GraphMutationStore, GraphProjectionRead, GraphRecord, GraphScope, MetadataFilter,
@@ -91,6 +96,121 @@ async fn parser_ingest_rejects_tampered_source_spans_without_writes() {
     );
     assert!(
         document_records(&backend, "gke_edges", "document-b")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn attachment_markdown_flows_into_parser_with_atomic_lineage() {
+    let backend = common::backend();
+    let parser = parser(backend.clone());
+    let attachments = KogwistarAttachmentStore::new(backend.clone(), "workspace-a");
+    let raw_text = "# Alpha\n\nAttachment paragraph.";
+    let file_id = attachments
+        .upload_markdown_document("thread-a", "design.md", raw_text)
+        .await
+        .unwrap();
+
+    let report = parser.ingest_markdown_attachment(&file_id).await.unwrap();
+    assert!(report.node_count >= 2);
+    assert_eq!(report.edge_count, report.node_count);
+    let nodes = document_records(&backend, "gke_nodes", &file_id).await;
+    let edges = document_records(&backend, "gke_edges", &file_id).await;
+    assert_eq!(nodes.len(), report.node_count);
+    assert_eq!(edges.len(), report.edge_count);
+    assert!(nodes.iter().all(|record| {
+        record
+            .metadata
+            .get("source_attachment_id")
+            .and_then(|value| value.as_str())
+            == Some(file_id.as_str())
+    }));
+    let lineage = edges
+        .iter()
+        .find(|record| {
+            record
+                .metadata
+                .get("relation")
+                .and_then(|value| value.as_str())
+                == Some("derived_from_attachment")
+        })
+        .expect("parsed root must link to its source attachment");
+    assert_eq!(
+        lineage
+            .metadata
+            .get("source_node_id")
+            .and_then(|value| value.as_str()),
+        Some(report.root_node_id.as_str())
+    );
+    assert!(
+        lineage
+            .metadata
+            .get("target_node_id")
+            .and_then(|value| value.as_str())
+            .is_some_and(|id| id.starts_with("codex.attachment:"))
+    );
+
+    let resolved = attachments
+        .resolve(ResolveRequest {
+            file_id: &file_id,
+            tags: Default::default(),
+            download_url_ttl: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(resolved.mime_type.as_deref(), Some("text/markdown"));
+    assert_eq!(resolved.file_name.as_deref(), Some("design.md"));
+}
+
+#[tokio::test]
+async fn attachment_parser_rejects_missing_and_non_markdown_without_writes() {
+    let backend = common::backend();
+    let parser = parser(backend.clone());
+    let attachments = KogwistarAttachmentStore::new(backend.clone(), "workspace-a");
+
+    let missing = parser
+        .ingest_markdown_attachment("kogwistar:attachment:missing")
+        .await
+        .unwrap_err();
+    assert!(matches!(missing, DocumentParserError::Attachment(_)));
+
+    let invalid_name = attachments
+        .upload_markdown_document("thread-a", "design.txt", "# Alpha")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        invalid_name.kind(),
+        AttachmentStoreErrorKind::InvalidAttachment
+    );
+
+    let UploadResult::File { file_id } = attachments
+        .upload(UploadRequest {
+            thread_id: "thread-a".to_owned(),
+            ephemeral: false,
+            content: UploadContent::Image {
+                file_name: Some("pixel.png".to_owned()),
+                tags: Default::default(),
+                data: vec![0, 1, 2, 3],
+            },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("persistent upload must return a file id");
+    };
+    let error = parser
+        .ingest_markdown_attachment(&file_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DocumentParserError::Attachment(_)));
+    assert!(
+        document_records(&backend, "gke_nodes", &file_id)
+            .await
+            .is_empty()
+    );
+    assert!(
+        document_records(&backend, "gke_edges", &file_id)
             .await
             .is_empty()
     );

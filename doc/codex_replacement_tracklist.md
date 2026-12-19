@@ -19,6 +19,7 @@ two LLM-Wiki client tests bring it to 56. New
 two memory-review/extraction tests bring it to 58. New
 one memory-consolidation test brings it to 59. New
 two parser-ingestion tests bring it to 61. New
+two attachment-to-parser tests bring it to 63. New
 tests after this freeze require a reproduced regression or an explicit
 contract change.
 
@@ -108,6 +109,15 @@ process and wire DTOs; selector semantics and the denominator are unchanged.
 Evidence: the real worker and `InMemoryStore` pass repeated-ingest graph
 cardinality checks, and a tampered source span fails before any graph write.
 
+The attachment-to-parser slice freezes two tests before implementation:
+`attachment_markdown_flows_into_parser_with_atomic_lineage` and
+`attachment_parser_rejects_missing_and_non_markdown_without_writes`.
+Baseline: Markdown document upload and attachment ingestion are absent.
+Evidence: Markdown uploads persist as adapter-local document records whose
+size and digest are re-verified on read, parsed roots link to their source
+attachment through a `derived_from_attachment` edge, and missing or
+non-Markdown attachments fail before any graph write.
+
 | Selector | Result |
 |---|---|
 | `tests/agent_graph_store_contract.rs::upsert_reparents_one_child_and_filters_status` | PASS |
@@ -152,6 +162,8 @@ cardinality checks, and a tampered source span fails before any graph write.
 | `tests/llm_wiki_client_contract.rs::memory_pipeline_consolidates_duplicate_evidence_records` | PASS |
 | `tests/document_parser_contract.rs::parser_ingest_persists_validated_graph_and_is_idempotent` | PASS |
 | `tests/document_parser_contract.rs::parser_ingest_rejects_tampered_source_spans_without_writes` | PASS |
+| `tests/document_parser_contract.rs::attachment_markdown_flows_into_parser_with_atomic_lineage` | PASS |
+| `tests/document_parser_contract.rs::attachment_parser_rejects_missing_and_non_markdown_without_writes` | PASS |
 | `tests/thread_store_contract.rs::create_persists_parent_and_fork_as_kogwistar_edges` | PASS |
 | `tests/thread_store_contract.rs::cloned_stores_preserve_atomic_append_order_and_missing_threads_fail` | PASS |
 | `tests/thread_store_contract.rs::unimplemented_thread_operations_fail_closed` | PASS |
@@ -199,6 +211,8 @@ steps for the 39-test batch; run 50077024710 passed all three steps for the
 59-test batch; run 50340608024 passed all main-crate and worker checks for the
 current 61-test
 batch.
+The current 63-test attachment batch passed 63/63 on Linux with Rust
+1.100.1 via `cargo test --all-targets` with both `cargo fmt --check` gates.
 
 ## Integration Items
 
@@ -212,12 +226,12 @@ batch.
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, and idempotent maintenance PASS; legacy log reads, scheduler ownership, and the concrete Codex runtime seam OPEN. See `doc/state_runtime_seam.md` |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, LLM-Wiki MCP recall/review/capture, bounded evidence extraction, and review-backed consolidation PASS; extraction leases/retries/idempotency, consolidation singleton fencing, ACL/deletion gates, and full Codex E2E remain OPEN |
-| CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | IN PROGRESS: pinned Rust worker, page-index Markdown validation, atomic graph ingestion, and idempotent re-ingestion PASS on in-memory backend; OCR/layerwise/provider ingestion, attachment-to-parser wiring, and Agent governance remain OPEN; Agent Suite is optional orchestration only |
+| CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | IN PROGRESS: pinned Rust worker, page-index Markdown validation, atomic graph ingestion, idempotent re-ingestion, and attachment-to-parser Markdown lineage PASS on in-memory backend; OCR/layerwise/provider ingestion and Agent governance remain OPEN; Agent Suite is optional orchestration only |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 61/61 passing. No full ADR phase is marked complete, and
+The frozen batches are 63/63 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.

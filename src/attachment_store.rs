@@ -17,10 +17,18 @@ use crate::store::{NODES_TABLE, is_tombstoned, metadata, mutation, read_records,
 
 const ATTACHMENT_KIND: &str = "codex.attachment";
 const FILE_ID_PREFIX: &str = "kogwistar:attachment:";
+const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct KogwistarAttachmentStore<S> {
     store: Arc<S>,
     scope: GraphScope,
+}
+
+pub(crate) struct MarkdownAttachment {
+    pub(crate) record_id: String,
+    pub(crate) file_id: String,
+    pub(crate) title: String,
+    pub(crate) text: String,
 }
 
 impl<S> Clone for KogwistarAttachmentStore<S> {
@@ -42,6 +50,96 @@ impl<S> KogwistarAttachmentStore<S> {
 }
 
 impl<S: GraphMutationStore> KogwistarAttachmentStore<S> {
+    pub async fn upload_markdown_document(
+        &self,
+        thread_id: &str,
+        file_name: &str,
+        text: &str,
+    ) -> AttachmentStoreResult<String> {
+        if !is_markdown_file_name(file_name) || text.trim().is_empty() {
+            return Err(invalid_attachment(
+                "Markdown documents require a .md or .markdown name and non-empty text",
+            ));
+        }
+        if text.len() > MAX_MARKDOWN_BYTES {
+            return Err(invalid_attachment(
+                "Markdown document exceeds the size limit",
+            ));
+        }
+        let raw_id = Uuid::now_v7().to_string();
+        let file_id = format!("{FILE_ID_PREFIX}{raw_id}");
+        let data = text.as_bytes();
+        let record = GraphRecord {
+            id: format!("codex.attachment:{raw_id}"),
+            document: Some(BASE64_STANDARD.encode(data)),
+            metadata: metadata([
+                ("codex_kind".to_owned(), json!(ATTACHMENT_KIND)),
+                ("file_id".to_owned(), json!(file_id)),
+                ("file_name".to_owned(), json!(file_name)),
+                (
+                    "digest".to_owned(),
+                    json!(format!("{:x}", md5::compute(data))),
+                ),
+                ("size_bytes".to_owned(), json!(data.len() as u64)),
+                ("mime_type".to_owned(), json!("text/markdown")),
+                ("format_kind".to_owned(), json!("document")),
+                ("thread_id".to_owned(), json!(thread_id)),
+            ]),
+            embedding: None,
+        };
+        self.store
+            .apply_graph_mutation(mutation(&self.scope, "node", "REPLACE", record))
+            .await
+            .map_err(backend_error)?;
+        Ok(file_id)
+    }
+
+    pub(crate) async fn read_markdown_document(
+        &self,
+        file_id: &str,
+    ) -> AttachmentStoreResult<MarkdownAttachment> {
+        let record = self.find_attachment(file_id).await?.ok_or_else(|| {
+            AttachmentStoreError::new(
+                AttachmentStoreErrorKind::NotFound,
+                "Markdown attachment was not found",
+            )
+        })?;
+        let file_name = string_metadata(&record, "file_name");
+        if string_metadata(&record, "format_kind").as_deref() != Some("document")
+            || string_metadata(&record, "mime_type").as_deref() != Some("text/markdown")
+            || string_metadata(&record, "file_id").as_deref() != Some(file_id)
+            || !file_name.as_deref().is_some_and(is_markdown_file_name)
+        {
+            return Err(invalid_attachment(
+                "attachment is not a valid Markdown document",
+            ));
+        }
+        let encoded = record
+            .document
+            .as_deref()
+            .ok_or_else(|| invalid_attachment("Markdown attachment has no document bytes"))?;
+        let data = BASE64_STANDARD
+            .decode(encoded)
+            .map_err(|_| invalid_attachment("Markdown attachment is not valid base64"))?;
+        let expected_digest = format!("{:x}", md5::compute(&data));
+        if data.len() > MAX_MARKDOWN_BYTES
+            || record.metadata.get("size_bytes").and_then(Value::as_u64) != Some(data.len() as u64)
+            || string_metadata(&record, "digest").as_deref() != Some(expected_digest.as_str())
+        {
+            return Err(invalid_attachment(
+                "Markdown attachment size or digest does not match its metadata",
+            ));
+        }
+        let text = String::from_utf8(data)
+            .map_err(|_| invalid_attachment("Markdown attachment is not valid UTF-8"))?;
+        Ok(MarkdownAttachment {
+            record_id: record.id,
+            file_id: file_id.to_owned(),
+            title: file_name.expect("validated Markdown file name"),
+            text,
+        })
+    }
+
     async fn find_attachment(&self, file_id: &str) -> AttachmentStoreResult<Option<GraphRecord>> {
         let Some(raw_id) = file_id.strip_prefix(FILE_ID_PREFIX) else {
             return Ok(None);
@@ -196,6 +294,19 @@ fn optional_string_metadata(record: &GraphRecord, key: &str) -> Option<String> {
         .get(key)
         .and_then(Value::as_str)
         .map(str::to_owned)
+}
+
+fn is_markdown_file_name(file_name: &str) -> bool {
+    file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| {
+            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+        })
+        .unwrap_or(false)
+}
+
+fn invalid_attachment(message: impl Into<String>) -> AttachmentStoreError {
+    AttachmentStoreError::new(AttachmentStoreErrorKind::InvalidAttachment, message)
 }
 
 fn backend_error(error: StoreError) -> AttachmentStoreError {
