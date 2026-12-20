@@ -196,7 +196,7 @@ absent, so the selectors do not compile.
 | `tests/model_id_store_contract.rs::model_ids_are_workspace_isolated` | PASS |
 | `tests/model_id_store_contract.rs::deleting_thread_tombstones_session_model_ids` | PASS |
 
-Validation: `cargo test --all-targets` passed 58/58 on Linux with Rust
+Validation: `cargo test --all-targets` passed 66/66 on Linux with Rust
 1.100.1. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`
 also passed. GitHub Actions run 49180546426 passed all three steps on
 `ubuntu-latest` for the original 10-test batch; run 49232862438 passed all
@@ -245,9 +245,10 @@ same 63-test attachment batch.
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 66/66 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
+The frozen batches are 66/66 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage. local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
+
 
 
