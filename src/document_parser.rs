@@ -87,11 +87,13 @@ pub enum DocumentParserError {
     Validation(String),
     #[error(transparent)]
     Attachment(#[from] AttachmentStoreError),
+    #[error("document governance failed: {0}")]
+    Governance(String),
     #[error("document graph store failed: {0}")]
     Store(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DocumentIngestReport {
     pub root_node_id: String,
     pub node_count: usize,
@@ -101,9 +103,9 @@ pub struct DocumentIngestReport {
 }
 
 pub struct KogwistarDocumentParser<S> {
-    store: Arc<S>,
-    scope: GraphScope,
-    attachments: KogwistarAttachmentStore<S>,
+    pub(crate) store: Arc<S>,
+    pub(crate) scope: GraphScope,
+    pub(crate) attachments: KogwistarAttachmentStore<S>,
     parser_binary: PathBuf,
 }
 

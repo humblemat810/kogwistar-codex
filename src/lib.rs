@@ -8,6 +8,9 @@ mod attachment_store;
 mod document_parser;
 mod fork_preparation;
 mod goal_store;
+mod governed_document_flow;
+mod governed_tool_registry;
+mod graph_policy_store;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
@@ -29,6 +32,9 @@ pub use document_parser::{
     PageIndexProviderConfig, ParsedDocument, SemanticNode,
 };
 pub use goal_store::KogwistarGoalStore;
+pub use governed_document_flow::GovernedDocumentFlow;
+pub use governed_tool_registry::GovernedToolRegistry;
+pub use graph_policy_store::GraphPolicyStore;
 pub use history_mcp::KogwistarHistoryMcpServer;
 pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,

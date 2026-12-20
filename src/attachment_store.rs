@@ -179,6 +179,11 @@ impl<S: GraphMutationStore> AttachmentStore for KogwistarAttachmentStore<S> {
                     data,
                     "audio",
                 ),
+                UploadContent::Markdown {
+                    file_name,
+                    tags,
+                    content,
+                } => (Some(file_name), tags, content.into_bytes(), "document"),
             };
             if request.ephemeral {
                 return Ok(UploadResult::Inline { bytes: data });
@@ -275,6 +280,7 @@ fn infer_mime_type(
         (_, Some("jpg" | "jpeg")) => "image/jpeg".to_owned(),
         (_, Some("gif")) => "image/gif".to_owned(),
         (_, Some("webp")) => "image/webp".to_owned(),
+        ("document", Some("md" | "markdown")) => "text/markdown".to_owned(),
         ("audio", _) => "application/octet-stream".to_owned(),
         _ => "application/octet-stream".to_owned(),
     }
