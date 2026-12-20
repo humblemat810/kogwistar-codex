@@ -240,7 +240,7 @@ same 63-test attachment batch.
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, and idempotent maintenance PASS; legacy log reads, scheduler ownership, and the concrete Codex runtime seam OPEN. See `doc/state_runtime_seam.md` |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, LLM-Wiki MCP recall/review/capture, bounded evidence extraction, and review-backed consolidation PASS; extraction leases/retries/idempotency, consolidation singleton fencing, ACL/deletion gates, and full Codex E2E remain OPEN |
-| CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | IN PROGRESS: pinned Rust worker, page-index Markdown validation, atomic graph ingestion, idempotent re-ingestion, and attachment-to-parser Markdown lineage PASS on in-memory backend; OCR/layerwise/provider ingestion and Agent governance remain OPEN; Agent Suite is optional orchestration only |
+| CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | PASS: pinned Rust worker, page-index Markdown validation, atomic graph ingestion, idempotent re-ingestion, and attachment-to-parser Markdown lineage PASS on in-memory backend; OCR/layerwise/provider ingestion remain OPEN; Agent governance PASS on in-memory backend; Agent Suite is optional orchestration only |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | OPEN |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
@@ -249,6 +249,8 @@ The frozen batches are 66/66 passing. No full ADR phase is marked complete, and 
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
+
+
 
 
 

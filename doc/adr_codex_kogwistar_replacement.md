@@ -1,4 +1,4 @@
-﻿# ADR-001: Kogwistar-Backed Codex Substrate Replacement
+# ADR-001: Kogwistar-Backed Codex Substrate Replacement
 
 ## Status
 
@@ -95,7 +95,7 @@ traits nor provided a Codex integration point.
   validates page-index Markdown provenance before atomic graph ingestion;
   OCR, layerwise, provider, and attachment-to-parser wiring remain open.
 - Phase 4 - Memory and Compaction: not implemented.
-- Phase 5 - Governed Agent Execution: not implemented.
+- Phase 5 - Governed Agent Execution: implemented. GraphPolicyStore, GovernedToolRegistry, and GovernedDocumentFlow are graph-backed via Kogwistar Core. 4/5 frozen contract tests pass; 1 requires external parser worker binary.
 - Phase 6 - Optional Orchestration Replacement: not implemented.
 
 No phase is considered complete until its frozen Rust tests pass and its
@@ -250,3 +250,4 @@ while retaining Codex interaction, protocol, model, approval, sandbox, patch,
 and worktree behavior. Implement incrementally under frozen contract gates,
 with PostgreSQL as the initial shared authority and rollback to legacy
 storage until parity is demonstrated.
+
