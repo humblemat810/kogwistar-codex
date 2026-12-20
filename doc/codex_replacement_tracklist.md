@@ -245,7 +245,9 @@ same 63-test attachment batch.
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 66/66 passing. No full ADR phase is marked complete, and
+The frozen batches are 66/66 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
+
+
