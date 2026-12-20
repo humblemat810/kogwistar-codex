@@ -102,6 +102,99 @@ async fn parser_ingest_rejects_tampered_source_spans_without_writes() {
 }
 
 #[tokio::test]
+async fn parser_ingest_fake_mode_stamps_parse_mode_and_is_idempotent() {
+    let backend = common::backend();
+    let parser = parser(backend.clone());
+    let raw_text = "# Alpha\n\nBody paragraph for fake mode.";
+
+    let first = parser
+        .ingest_markdown_in_mode("document-fake", "Design", raw_text, "fake", None)
+        .await
+        .expect("fake mode must parse through the deterministic provider");
+    assert!(first.node_count >= 2);
+    assert_eq!(first.edge_count, first.node_count - 1);
+    assert_eq!(
+        first
+            .diagnostics
+            .get("assignment_mode")
+            .and_then(|value| value.as_str()),
+        Some("fake")
+    );
+
+    let nodes = document_records(&backend, "gke_nodes", "document-fake").await;
+    let edges = document_records(&backend, "gke_edges", "document-fake").await;
+    assert_eq!(nodes.len(), first.node_count);
+    assert_eq!(edges.len(), first.edge_count);
+    assert!(nodes.iter().chain(edges.iter()).all(|record| {
+        record
+            .metadata
+            .get("parse_mode")
+            .and_then(|value| value.as_str())
+            == Some("fake")
+    }));
+
+    let second = parser
+        .ingest_markdown_in_mode("document-fake", "Design", raw_text, "fake", None)
+        .await
+        .unwrap();
+    assert_eq!(second.root_node_id, first.root_node_id);
+    assert_eq!(second.node_count, first.node_count);
+    assert_eq!(second.edge_count, first.edge_count);
+    assert_eq!(
+        document_records(&backend, "gke_nodes", "document-fake")
+            .await
+            .len(),
+        first.node_count
+    );
+}
+
+#[tokio::test]
+async fn parser_ingest_provider_mode_without_provider_config_fails_closed() {
+    let backend = common::backend();
+    let parser = parser(backend.clone());
+    let raw_text = "# Alpha\n\nBody paragraph.";
+
+    let error = parser
+        .ingest_markdown_in_mode("document-openai", "Design", raw_text, "openai", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DocumentParserError::Parse(_)));
+    assert!(
+        document_records(&backend, "gke_nodes", "document-openai")
+            .await
+            .is_empty()
+    );
+    assert!(
+        document_records(&backend, "gke_edges", "document-openai")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn parser_ingest_unknown_mode_rejected_without_writes() {
+    let backend = common::backend();
+    let parser = parser(backend.clone());
+    let raw_text = "# Alpha\n\nBody paragraph.";
+
+    let error = parser
+        .ingest_markdown_in_mode("document-unknown", "Design", raw_text, "quantum", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DocumentParserError::Parse(_)));
+    assert!(
+        document_records(&backend, "gke_nodes", "document-unknown")
+            .await
+            .is_empty()
+    );
+    assert!(
+        document_records(&backend, "gke_edges", "document-unknown")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn attachment_markdown_flows_into_parser_with_atomic_lineage() {
     let backend = common::backend();
     let parser = parser(backend.clone());

@@ -66,6 +66,19 @@ pub struct ParsedDocument {
     pub source_pages: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PageIndexProviderConfig {
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<f64>,
+}
+
 #[derive(Debug, Error)]
 pub enum DocumentParserError {
     #[error("document parser failed: {0}")]
@@ -127,7 +140,15 @@ impl<S> KogwistarDocumentParser<S> {
         title: &str,
         raw_text: &str,
     ) -> Result<ParsedDocument, DocumentParserError> {
-        parse_markdown_at(&self.parser_binary, document_id, title, raw_text).await
+        parse_markdown_at(
+            &self.parser_binary,
+            document_id,
+            title,
+            raw_text,
+            "heuristic",
+            None,
+        )
+        .await
     }
 }
 
@@ -138,7 +159,15 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
         title: &str,
         raw_text: &str,
     ) -> Result<DocumentIngestReport, DocumentParserError> {
-        let parsed = parse_markdown_at(&self.parser_binary, document_id, title, raw_text).await?;
+        let parsed = parse_markdown_at(
+            &self.parser_binary,
+            document_id,
+            title,
+            raw_text,
+            "heuristic",
+            None,
+        )
+        .await?;
         self.ingest_parsed(document_id, raw_text, parsed, None)
             .await
     }
@@ -153,6 +182,27 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
             .await
     }
 
+    pub async fn ingest_markdown_in_mode(
+        &self,
+        document_id: &str,
+        title: &str,
+        raw_text: &str,
+        mode: &str,
+        provider: Option<&PageIndexProviderConfig>,
+    ) -> Result<DocumentIngestReport, DocumentParserError> {
+        let parsed = parse_markdown_at(
+            &self.parser_binary,
+            document_id,
+            title,
+            raw_text,
+            mode,
+            provider,
+        )
+        .await?;
+        self.ingest_parsed(document_id, raw_text, parsed, None)
+            .await
+    }
+
     pub async fn ingest_markdown_attachment(
         &self,
         file_id: &str,
@@ -163,6 +213,8 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
             &attachment.file_id,
             &attachment.title,
             &attachment.text,
+            "heuristic",
+            None,
         )
         .await?;
         self.ingest_parsed(
@@ -207,6 +259,11 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
             ));
         }
 
+        let parse_mode = parsed
+            .diagnostics
+            .get("assignment_mode")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let source_sha256 = source_digest(raw_text);
         let root_parser_id = parsed
             .semantic_tree
@@ -232,6 +289,7 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
                     ("document_id".to_owned(), json!(document_id)),
                     ("parser".to_owned(), json!("kg-doc-parser")),
                     ("parser_revision".to_owned(), json!(PARSER_REVISION)),
+                    ("parse_mode".to_owned(), json!(parse_mode)),
                     ("parser_node_id".to_owned(), json!(parser_node_id)),
                     ("parent_node_id".to_owned(), json!(parent_node_id)),
                     ("node_type".to_owned(), json!(node.node.node_type)),
@@ -271,6 +329,7 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
                     ("document_id".to_owned(), json!(document_id)),
                     ("parser".to_owned(), json!("kg-doc-parser")),
                     ("parser_revision".to_owned(), json!(PARSER_REVISION)),
+                    ("parse_mode".to_owned(), json!(parse_mode)),
                     ("source_node_id".to_owned(), json!(source_node_id)),
                     ("target_node_id".to_owned(), json!(target_node_id)),
                     ("relation".to_owned(), json!("contains")),
@@ -295,6 +354,7 @@ impl<S: GraphMutationStore> KogwistarDocumentParser<S> {
                     ("document_id".to_owned(), json!(document_id)),
                     ("parser".to_owned(), json!("kg-doc-parser")),
                     ("parser_revision".to_owned(), json!(PARSER_REVISION)),
+                    ("parse_mode".to_owned(), json!(parse_mode)),
                     ("source_node_id".to_owned(), json!(root_node_id)),
                     ("target_node_id".to_owned(), json!(attachment.record_id)),
                     ("relation".to_owned(), json!("derived_from_attachment")),
@@ -336,13 +396,22 @@ async fn parse_markdown_at(
     document_id: &str,
     title: &str,
     raw_text: &str,
+    mode: &str,
+    provider: Option<&PageIndexProviderConfig>,
 ) -> Result<ParsedDocument, DocumentParserError> {
-    let request = serde_json::to_vec(&json!({
+    let mut payload = json!({
         "document_id": document_id,
         "title": title,
         "raw_text": raw_text,
-    }))
-    .map_err(|error| DocumentParserError::Parse(error.to_string()))?;
+        "mode": mode,
+    });
+    if let Some(provider) = provider {
+        let value = serde_json::to_value(provider)
+            .map_err(|error| DocumentParserError::Parse(error.to_string()))?;
+        payload["provider"] = value;
+    }
+    let request = serde_json::to_vec(&payload)
+        .map_err(|error| DocumentParserError::Parse(error.to_string()))?;
     let mut child = Command::new(parser_binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

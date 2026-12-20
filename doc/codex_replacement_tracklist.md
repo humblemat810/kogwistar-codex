@@ -19,8 +19,10 @@ two LLM-Wiki client tests bring it to 56. New
 two memory-review/extraction tests bring it to 58. New
 one memory-consolidation test brings it to 59. New
 two parser-ingestion tests bring it to 61. New
-two attachment-to-parser tests bring it to 63. New
-tests after this freeze require a reproduced regression or an explicit
+two attachment-to-parser tests bring it to 63. Three
+provider-mode tests bring it to 66. New
+three provider-mode tests bring it to 66. New
+tests after this freeze require a reproduced regression or an explicit contract change.
 contract change.
 
 The original-history slice freezes two tests before implementation:
@@ -118,6 +120,13 @@ size and digest are re-verified on read, parsed roots link to their source
 attachment through a `derived_from_attachment` edge, and missing or
 non-Markdown attachments fail before any graph write.
 
+The provider-mode slice freezes three tests before implementation:
+`parser_ingest_fake_mode_stamps_parse_mode_and_is_idempotent`,
+`parser_ingest_provider_mode_without_provider_config_fails_closed`, and
+`parser_ingest_unknown_mode_rejected_without_writes`. Baseline: mode dispatch,
+provider configuration plumbing, and the parse-mode provenance stamp are
+absent, so the selectors do not compile.
+
 | Selector | Result |
 |---|---|
 | `tests/agent_graph_store_contract.rs::upsert_reparents_one_child_and_filters_status` | PASS |
@@ -164,6 +173,9 @@ non-Markdown attachments fail before any graph write.
 | `tests/document_parser_contract.rs::parser_ingest_rejects_tampered_source_spans_without_writes` | PASS |
 | `tests/document_parser_contract.rs::attachment_markdown_flows_into_parser_with_atomic_lineage` | PASS |
 | `tests/document_parser_contract.rs::attachment_parser_rejects_missing_and_non_markdown_without_writes` | PASS |
+| `tests/document_parser_contract.rs::parser_ingest_fake_mode_stamps_parse_mode_and_is_idempotent` | PASS |
+| `tests/document_parser_contract.rs::parser_ingest_provider_mode_without_provider_config_fails_closed` | PASS |
+| `tests/document_parser_contract.rs::parser_ingest_unknown_mode_rejected_without_writes` | PASS |
 | `tests/thread_store_contract.rs::create_persists_parent_and_fork_as_kogwistar_edges` | PASS |
 | `tests/thread_store_contract.rs::cloned_stores_preserve_atomic_append_order_and_missing_threads_fail` | PASS |
 | `tests/thread_store_contract.rs::unimplemented_thread_operations_fail_closed` | PASS |
@@ -233,7 +245,7 @@ same 63-test attachment batch.
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | IN PROGRESS: custom ThreadManager binary with three Kogwistar stores passed a real turn with 17 canonical items at revision 15; durable backend and full trait coverage OPEN |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 63/63 passing. No full ADR phase is marked complete, and
+The frozen batches are 66/66 passing. No full ADR phase is marked complete, and
 in-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.

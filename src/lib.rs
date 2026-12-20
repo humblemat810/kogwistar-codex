@@ -26,7 +26,7 @@ pub use agent_graph_store::KogwistarAgentGraphStore;
 pub use attachment_store::KogwistarAttachmentStore;
 pub use document_parser::{
     DocumentIngestReport, DocumentParserError, HydratedTextPointer, KogwistarDocumentParser,
-    ParsedDocument, SemanticNode,
+    PageIndexProviderConfig, ParsedDocument, SemanticNode,
 };
 pub use goal_store::KogwistarGoalStore;
 pub use history_mcp::KogwistarHistoryMcpServer;

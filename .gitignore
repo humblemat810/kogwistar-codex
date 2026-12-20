@@ -37,3 +37,5 @@ Thumbs.db
 main/
 *.log
 .serena/
+payload.json
+test-results.txt
