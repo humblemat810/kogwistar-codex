@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "kogwistar-codex"
 version = "0.1.0"
 edition = "2024"
@@ -24,6 +24,7 @@ codex-utils-model-facing-id = { path = "vendor/openai-codex/codex-rs/utils/model
 chrono = { version = "0.4", features = ["serde"] }
 kogwistar-store = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
 kogwistar-store-memory = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
+kogwistar-store-postgres = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
 kogwistar-agent = { path = "../kogwistar-agent/rust/crates/kogwistar-agent", default-features = false, features = ["no-sqlite"] }
 md5 = "0.7"
 rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "f68d901718a0df0d05ac8d205bc883d93f09aa3e", version = "=3.12.1", default-features = false, features = ["client", "server", "transport-io", "macros", "reqwest", "transport-streamable-http-client-reqwest"] }
@@ -49,6 +50,8 @@ sqlx-core = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c
 sqlx-sqlite = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
 tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
 tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
+
+
 
 
 
