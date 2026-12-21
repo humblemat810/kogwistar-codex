@@ -8,7 +8,7 @@ use kogwistar_store_postgres::PostgresStore;
 use std::env;
 
 /// Default DSN for the local kogwistar-postgres Docker container.
-const DEFAULT_DSN: &str = "postgresql://postgres@localhost:5432/postgres";
+const DEFAULT_DSN: &str = "postgresql://postgres:kogwistar@localhost:5432/codex";
 
 /// Create a PostgresStore connected to the local PostgreSQL container,
 /// ensuring the codex schema and graph projection tables exist.
@@ -19,11 +19,14 @@ pub async fn postgres_backend() -> PostgresStore {
     let dsn = env::var("KOGWISTAR_POSTGRES_DSN").unwrap_or_else(|_| DEFAULT_DSN.to_owned());
     let schema = env::var("KOGWISTAR_POSTGRES_SCHEMA")
         .unwrap_or_else(|_| format!("codex_test_{}", std::process::id()));
-    let store = PostgresStore::from_dsn(&dsn, &schema)
-        .expect("failed to parse PostgreSQL DSN");
+    let store = PostgresStore::from_dsn(&dsn, &schema).expect("failed to parse PostgreSQL DSN");
     store
         .ensure_schema()
         .await
         .expect("failed to ensure PostgreSQL schema");
+    store
+        .create_graph_schema(384, kogwistar_store_postgres::GraphTableNames::default())
+        .await
+        .expect("failed to create graph schema");
     store
 }
