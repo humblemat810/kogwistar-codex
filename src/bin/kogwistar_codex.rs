@@ -1,8 +1,10 @@
-use std::collections::BTreeMap;
+﻿use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -74,11 +76,133 @@ use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
 use kogwistar_codex::{KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore};
-use kogwistar_store::GraphMutationStore;
+use kogwistar_contracts::GraphModelEnvelope;
+use kogwistar_store::{
+    AppliedGraphMutation, GraphAuthorityCapability, GraphIncidentEdgeRead, GraphMutation,
+    GraphMutationBatch, GraphMutationStore, GraphProjectionPageRead, GraphProjectionRead,
+    GraphProjectionVectorQuery, GraphRecord, StoreResult, VectorMatch,
+};
 use kogwistar_store_memory::InMemoryStore;
 use kogwistar_store_postgres::PostgresStore;
-use std::env;
 
+enum KogwistarBackend {
+    InMemory(InMemoryStore),
+    Postgres(Box<PostgresStore>),
+}
+
+macro_rules! dispatch_graph_store {
+    ($self:expr, $method:ident($($argument:expr),* $(,)?)) => {
+        Box::pin(async move {
+            match $self {
+                Self::InMemory(store) => {
+                    <InMemoryStore as GraphMutationStore>::$method(store, $($argument),*).await
+                }
+                Self::Postgres(store) => {
+                    <PostgresStore as GraphMutationStore>::$method(store, $($argument),*).await
+                }
+            }
+        })
+    };
+}
+
+#[allow(refining_impl_trait)]
+impl GraphMutationStore for KogwistarBackend {
+    fn graph_authority_capability(&self) -> GraphAuthorityCapability {
+        match self {
+            Self::InMemory(store) => store.graph_authority_capability(),
+            Self::Postgres(store) => store.graph_authority_capability(),
+        }
+    }
+
+    fn apply_graph_mutation(
+        &self,
+        mutation: GraphMutation,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<AppliedGraphMutation>> + Send + '_>> {
+        dispatch_graph_store!(self, apply_graph_mutation(mutation))
+    }
+
+    fn apply_graph_mutations_atomic(
+        &self,
+        mutations: Vec<GraphMutation>,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<AppliedGraphMutation>>> + Send + '_>> {
+        dispatch_graph_store!(self, apply_graph_mutations_atomic(mutations))
+    }
+
+    fn apply_graph_mutations_with_index_jobs_atomic(
+        &self,
+        batch: GraphMutationBatch,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<AppliedGraphMutation>>> + Send + '_>> {
+        dispatch_graph_store!(self, apply_graph_mutations_with_index_jobs_atomic(batch))
+    }
+
+    fn apply_typed_graph_mutation(
+        &self,
+        mutation: GraphMutation,
+        envelope: GraphModelEnvelope,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<AppliedGraphMutation>> + Send + '_>> {
+        dispatch_graph_store!(self, apply_typed_graph_mutation(mutation, envelope))
+    }
+
+    fn graph_projection_records(
+        &self,
+        read: GraphProjectionRead,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<GraphRecord>>> + Send + '_>> {
+        dispatch_graph_store!(self, graph_projection_records(read))
+    }
+
+    fn graph_incident_edges(
+        &self,
+        read: GraphIncidentEdgeRead,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<GraphRecord>>> + Send + '_>> {
+        dispatch_graph_store!(self, graph_incident_edges(read))
+    }
+
+    fn graph_projection_page(
+        &self,
+        read: GraphProjectionPageRead,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<GraphRecord>>> + Send + '_>> {
+        dispatch_graph_store!(self, graph_projection_page(read))
+    }
+
+    fn graph_projection_vector_query(
+        &self,
+        query: GraphProjectionVectorQuery,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<VectorMatch>>> + Send + '_>> {
+        dispatch_graph_store!(self, graph_projection_vector_query(query))
+    }
+
+    fn graph_projection_vector_query_excluding_metadata(
+        &self,
+        query: GraphProjectionVectorQuery,
+        metadata_not_equals: BTreeMap<String, serde_json::Value>,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<VectorMatch>>> + Send + '_>> {
+        dispatch_graph_store!(
+            self,
+            graph_projection_vector_query_excluding_metadata(query, metadata_not_equals)
+        )
+    }
+
+    fn graph_projection_vector_query_nodes_as_of(
+        &self,
+        query: GraphProjectionVectorQuery,
+        metadata_not_equals: BTreeMap<String, serde_json::Value>,
+        as_of_ts: &str,
+        follow_redirects: bool,
+        max_redirect_hops: usize,
+    ) -> Pin<Box<dyn Future<Output = StoreResult<Vec<VectorMatch>>> + Send + '_>> {
+        let as_of_ts = as_of_ts.to_owned();
+        dispatch_graph_store!(
+            self,
+            graph_projection_vector_query_nodes_as_of(
+                query,
+                metadata_not_equals,
+                &as_of_ts,
+                follow_redirects,
+                max_redirect_hops,
+            )
+        )
+    }
+}
 #[derive(Debug, Parser)]
 #[command(
     name = "codex-thread-manager-sample",
@@ -130,19 +254,17 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let config = new_config(args.model, arg0_paths).await?;
     let workspace_id = "default".to_owned();
 
-    let backend: Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync> = if let Some(dsn) =
-        &args.postgres_dsn
-    {
+    let backend: Arc<KogwistarBackend> = if let Some(dsn) = &args.postgres_dsn {
         let store = PostgresStore::from_dsn(dsn, "codex").expect("failed to parse PostgreSQL DSN");
         store
             .ensure_schema()
             .await
             .expect("failed to ensure PostgreSQL schema");
         tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
-        Arc::new(store)
+        Arc::new(KogwistarBackend::Postgres(Box::new(store)))
     } else {
         tracing::info!("using in-memory Kogwistar backend (set --postgres-dsn for durable mode)");
-        Arc::new(InMemoryStore::default())
+        Arc::new(KogwistarBackend::InMemory(InMemoryStore::default()))
     };
 
     let auth_manager =
@@ -152,7 +274,7 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         config.codex_linux_sandbox_exe.clone(),
     )?;
     let thread_store: Arc<dyn ThreadStore> = Arc::new(KogwistarThreadStore::new(
-        Arc::clone(&backend) as Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync>,
+        Arc::clone(&backend),
         workspace_id.clone(),
     ));
     let environment_manager = Arc::new(
@@ -187,12 +309,12 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         user_instructions_provider,
         /*analytics_events_client*/ None,
         Arc::new(KogwistarAttachmentStore::new(
-            Arc::clone(&backend) as Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync>,
+            Arc::clone(&backend),
             workspace_id.clone(),
         )),
         Arc::clone(&thread_store),
         Some(Arc::new(KogwistarAgentGraphStore::new(
-            Arc::clone(&backend) as Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync>,
+            Arc::clone(&backend),
             workspace_id,
         ))),
         /*attestation_provider*/ None,

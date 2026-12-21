@@ -23,9 +23,10 @@ codex-thread-store = { path = "vendor/openai-codex/codex-rs/thread-store" }
 codex-utils-model-facing-id = { path = "vendor/openai-codex/codex-rs/utils/model-facing-id" }
 chrono = { version = "0.4", features = ["serde"] }
 kogwistar-store = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
+kogwistar-contracts = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
 kogwistar-store-memory = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
 kogwistar-store-postgres = { git = "https://github.com/humblemat810/kogwistar.git", rev = "c4be5d6bad2727ed08cbd49a18838146fcf8ce21" }
-kogwistar-agent = { path = "../kogwistar-agent/rust/crates/kogwistar-agent", default-features = false, features = ["no-sqlite"] }
+kogwistar-agent = { path = "vendor/kogwistar-agent", default-features = false, features = ["no-sqlite"] }
 md5 = "0.7"
 rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "f68d901718a0df0d05ac8d205bc883d93f09aa3e", version = "=3.12.1", default-features = false, features = ["client", "server", "transport-io", "macros", "reqwest", "transport-streamable-http-client-reqwest"] }
 serde_json = "1"
