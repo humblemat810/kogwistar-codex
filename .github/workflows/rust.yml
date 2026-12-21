@@ -5,24 +5,23 @@ on:
   pull_request:
 
 
-services:
-  postgres:
-    image: pgvector/pgvector:pg15
-    env:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: kogwistar
-      POSTGRES_DB: codex
-    ports:
-      - 5432:5432
-    options: >-
-      --health-cmd "pg_isready -U postgres"
-      --health-interval 10s
-      --health-timeout 5s
-      --health-retries 5
-
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: kogwistar
+          POSTGRES_DB: codex
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - name: Vendor Codex trait authority
