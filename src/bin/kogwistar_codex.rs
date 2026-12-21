@@ -83,7 +83,7 @@ use kogwistar_store::{
     GraphProjectionVectorQuery, GraphRecord, StoreResult, VectorMatch,
 };
 use kogwistar_store_memory::InMemoryStore;
-use kogwistar_store_postgres::PostgresStore;
+use kogwistar_store_postgres::{GraphTableNames, PostgresStore};
 
 enum KogwistarBackend {
     InMemory(InMemoryStore),
@@ -260,6 +260,10 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             .ensure_schema()
             .await
             .expect("failed to ensure PostgreSQL schema");
+        store
+            .create_graph_schema(384, GraphTableNames::default())
+            .await
+            .expect("failed to create PostgreSQL graph schema");
         tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
         Arc::new(KogwistarBackend::Postgres(Box::new(store)))
     } else {
