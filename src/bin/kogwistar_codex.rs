@@ -73,8 +73,8 @@ use codex_core_api::resolve_bootstrap_respect_system_proxy;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
-use kogwistar_store::GraphMutationStore;
 use kogwistar_codex::{KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore};
+use kogwistar_store::GraphMutationStore;
 use kogwistar_store_memory::InMemoryStore;
 use kogwistar_store_postgres::PostgresStore;
 use std::env;
@@ -130,20 +130,20 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let config = new_config(args.model, arg0_paths).await?;
     let workspace_id = "default".to_owned();
 
-    let backend: Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync> =
-        if let Some(dsn) = &args.postgres_dsn {
-            let store = PostgresStore::from_dsn(dsn, "codex")
-                .expect("failed to parse PostgreSQL DSN");
-            store
-                .ensure_schema()
-                .await
-                .expect("failed to ensure PostgreSQL schema");
-            tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
-            Arc::new(store)
-        } else {
-            tracing::info!("using in-memory Kogwistar backend (set --postgres-dsn for durable mode)");
-            Arc::new(InMemoryStore::default())
-        };
+    let backend: Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync> = if let Some(dsn) =
+        &args.postgres_dsn
+    {
+        let store = PostgresStore::from_dsn(dsn, "codex").expect("failed to parse PostgreSQL DSN");
+        store
+            .ensure_schema()
+            .await
+            .expect("failed to ensure PostgreSQL schema");
+        tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
+        Arc::new(store)
+    } else {
+        tracing::info!("using in-memory Kogwistar backend (set --postgres-dsn for durable mode)");
+        Arc::new(InMemoryStore::default())
+    };
 
     let auth_manager =
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
