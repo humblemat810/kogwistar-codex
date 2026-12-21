@@ -9,6 +9,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: humblemat810/kogwistar-agent
+          ref: 167a938811b614235a9d42a350a4a06b7b417884
+          path: kogwistar-agent
+          persist-credentials: false
       - name: Vendor Codex trait authority
         run: ./scripts/vendor-codex.sh
       - uses: dtolnay/rust-toolchain@stable
