@@ -16,3 +16,10 @@ if [[ "${current_rev}" != "${codex_rev}" ]]; then
 fi
 
 test "$(git -C "${codex_dir}" rev-parse HEAD)" = "${codex_rev}"
+
+codex_patch="patches/openai-codex/${codex_rev}.patch"
+if [[ -f "${codex_patch}" ]] && ! git -C "${codex_dir}" diff --quiet; then
+    echo "Codex vendor already contains tracked patches; leaving as-is"
+elif [[ -f "${codex_patch}" ]]; then
+    git -C "${codex_dir}" apply "${codex_patch}"
+fi
