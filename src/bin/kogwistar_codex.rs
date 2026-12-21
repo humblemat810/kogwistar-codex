@@ -73,8 +73,11 @@ use codex_core_api::resolve_bootstrap_respect_system_proxy;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
+use kogwistar_store::GraphMutationStore;
 use kogwistar_codex::{KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore};
 use kogwistar_store_memory::InMemoryStore;
+use kogwistar_store_postgres::PostgresStore;
+use std::env;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -85,6 +88,11 @@ struct Args {
     /// Override the model for this run.
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,
+
+    /// PostgreSQL DSN for durable Kogwistar backend (enables CODEX-11 durable mode).
+    /// When set, all Kogwistar stores use PostgreSQL instead of in-memory storage.
+    #[arg(long, value_name = "DSN", env = "KOGWISTAR_POSTGRES_DSN")]
+    postgres_dsn: Option<String>,
 
     /// Prompt text. If omitted, the prompt is read from piped stdin.
     #[arg(value_name = "PROMPT", num_args = 0.., trailing_var_arg = true)]
@@ -120,8 +128,22 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     };
 
     let config = new_config(args.model, arg0_paths).await?;
-    let backend = Arc::new(InMemoryStore::default());
     let workspace_id = "default".to_owned();
+
+    let backend: Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync> =
+        if let Some(dsn) = &args.postgres_dsn {
+            let store = PostgresStore::from_dsn(dsn, "codex")
+                .expect("failed to parse PostgreSQL DSN");
+            store
+                .ensure_schema()
+                .await
+                .expect("failed to ensure PostgreSQL schema");
+            tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
+            Arc::new(store)
+        } else {
+            tracing::info!("using in-memory Kogwistar backend (set --postgres-dsn for durable mode)");
+            Arc::new(InMemoryStore::default())
+        };
 
     let auth_manager =
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
@@ -130,7 +152,7 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         config.codex_linux_sandbox_exe.clone(),
     )?;
     let thread_store: Arc<dyn ThreadStore> = Arc::new(KogwistarThreadStore::new(
-        backend.clone(),
+        Arc::clone(&backend) as Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync>,
         workspace_id.clone(),
     ));
     let environment_manager = Arc::new(
@@ -165,12 +187,12 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         user_instructions_provider,
         /*analytics_events_client*/ None,
         Arc::new(KogwistarAttachmentStore::new(
-            backend.clone(),
+            Arc::clone(&backend) as Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync>,
             workspace_id.clone(),
         )),
         Arc::clone(&thread_store),
         Some(Arc::new(KogwistarAgentGraphStore::new(
-            backend,
+            Arc::clone(&backend) as Arc<dyn kogwistar_store::GraphMutationStore + Send + Sync>,
             workspace_id,
         ))),
         /*attestation_provider*/ None,
