@@ -257,6 +257,10 @@ The current 63-test attachment batch passed 63/63 on Linux with Rust
 1.100.1 via `cargo test --all-targets` with both `cargo fmt --check` gates.
 GitHub Actions run 50549710078 passed all steps on `ubuntu-latest` for the
 same 63-test attachment batch.
+The current 72-test state-runtime/memory-governance batch passed 72/72
+locally under Docker with `cargo clippy --all-targets -- -D warnings`;
+GitHub Actions run 51004691450 passed all steps on `ubuntu-latest` for the
+same 72-test batch.
 
 ## Integration Items
 
