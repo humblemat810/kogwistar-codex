@@ -4,9 +4,10 @@ use kogwistar_store::{EventWriteStore, GraphMutationStore, ProjectionWriteStore}
 
 use crate::{
     goal_store::KogwistarGoalStore, guardian_feedback::KogwistarGuardianFeedback,
-    log_store::KogwistarLogStore, project_store::KogwistarProjectStore,
-    read_state_store::KogwistarReadStateStore, remote_control::KogwistarRemoteControl,
-    thread_sections::KogwistarThreadSections, thread_store::KogwistarThreadStore,
+    log_store::KogwistarLogStore, memory_jobs::KogwistarMemoryJobs,
+    project_store::KogwistarProjectStore, read_state_store::KogwistarReadStateStore,
+    remote_control::KogwistarRemoteControl, thread_sections::KogwistarThreadSections,
+    thread_store::KogwistarThreadStore,
 };
 
 /// Concrete call-boundary facade replacing the SQLite `codex_state::StateRuntime`
@@ -20,6 +21,7 @@ pub struct KogwistarStateFacade<S> {
     read_state: KogwistarReadStateStore<S>,
     projects: KogwistarProjectStore<S>,
     logs: KogwistarLogStore<S>,
+    memory_jobs: KogwistarMemoryJobs<S>,
     guardian_feedback: KogwistarGuardianFeedback<S>,
     remote_control: KogwistarRemoteControl<S>,
     thread_sections: KogwistarThreadSections<S>,
@@ -36,6 +38,7 @@ impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
             read_state: KogwistarReadStateStore::new(Arc::clone(&store), workspace_id.clone()),
             projects: KogwistarProjectStore::new(Arc::clone(&store), workspace_id.clone()),
             logs: KogwistarLogStore::new(Arc::clone(&store), workspace_id.clone()),
+            memory_jobs: KogwistarMemoryJobs::new(Arc::clone(&store), workspace_id.clone()),
             guardian_feedback: KogwistarGuardianFeedback::new(
                 Arc::clone(&store),
                 workspace_id.clone(),
@@ -63,6 +66,10 @@ impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
 
     pub fn logs(&self) -> &KogwistarLogStore<S> {
         &self.logs
+    }
+
+    pub fn memory_jobs(&self) -> &KogwistarMemoryJobs<S> {
+        &self.memory_jobs
     }
 
     pub fn guardian_feedback(&self) -> &KogwistarGuardianFeedback<S> {

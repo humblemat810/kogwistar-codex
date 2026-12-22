@@ -17,6 +17,7 @@ mod history_memory;
 mod history_projection;
 mod llm_wiki_client;
 mod log_store;
+mod memory_jobs;
 mod memory_pipeline;
 mod model_id_store;
 mod original_history;
@@ -49,6 +50,7 @@ pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::{
     KogwistarLogMaintenance, KogwistarLogStore, KogwistarMaintenanceHandle, LegacyFeedbackLogSource,
 };
+pub use memory_jobs::{KogwistarMemoryJobs, Stage1JobRecord, Stage1OutputRecord};
 pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryAccessGate, MemoryPipelineError};
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;

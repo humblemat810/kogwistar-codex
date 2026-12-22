@@ -57,6 +57,11 @@ modified to hide this constraint.
   ordering: appends step by a fixed gap, inserts split midpoints, and
   exhausted dense ranks renumber before retrying once. Thread metadata reads
   resolve the live section identity instead of hardcoded placeholders.
+- Run the stage-1 memory extraction job lifecycle: ownership-token claims
+  with fresh-lease skipping, output and success-watermark up-to-date checks,
+  retry backoff, a three-attempt budget that advanced input watermarks reset,
+  and a cross-key running cap. Completions are ownership-guarded and output
+  upserts never regress a newer source.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -73,7 +78,7 @@ missing checkpoint therefore does not become a second source of truth.
 ## Remaining Work
 
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
-  for this seam: the memories stage1/stage2 job pipeline (v1/v2) and recovery
-  helpers.
+  for this seam: the memories stage-2 global consolidation job pipeline,
+  startup stage-1 claims, retention pruning, and recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
   real turn, rather than direct contract tests of the facade surfaces.

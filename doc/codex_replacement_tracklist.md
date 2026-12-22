@@ -22,8 +22,9 @@ two parser-ingestion tests bring it to 61. New
 two attachment-to-parser tests bring it to 63. Three
 provider-mode tests bring it to 66. Six new state-runtime and
 memory-governance tests bring it to 72. Two new state-governance tests
-bring it to 74. Four new thread-section tests bring it to 78. New tests
-after this freeze require a reproduced
+bring it to 74. Four new thread-section tests bring it to 78. Three new
+memory-job tests bring it to 81. New tests after this freeze require a
+reproduced
 regression or an explicit contract change.
 
 The original-history slice freezes two tests before implementation:
@@ -166,6 +167,16 @@ thread-section selectors; `stored_thread` and `list_threads` now resolve
 persisted section identity, and the pinned section resolves through its
 synthesized identity without a seeded row.
 
+The memory-job slice freezes three tests before implementation:
+`memory_stage1_claim_respects_freshness_lease_backoff_and_retry_budget`,
+`memory_stage1_success_and_no_output_update_jobs_and_outputs_atomically`, and
+`memory_stage1_running_cap_and_workspace_isolation`. Baseline:
+`KogwistarMemoryJobs` is absent, so the selectors do not compile.
+Evidence: the full Docker gate passed 102/102 including the three new
+memory-job selectors; stage-1 claims, ownership-guarded completions, retry
+backoff and budget, running cap, and workspace isolation are
+contract-tested.
+
 | Selector | Result |
 |---|---|
 | `tests/agent_graph_store_contract.rs::upsert_reparents_one_child_and_filters_status` | PASS |
@@ -246,6 +257,9 @@ synthesized identity without a seeded row.
 | `tests/thread_sections_contract.rs::thread_section_moves_use_gap_positions_entry_times_and_validation` | PASS |
 | `tests/thread_sections_contract.rs::section_deletion_clears_membership_and_preserves_threads` | PASS |
 | `tests/thread_sections_contract.rs::thread_listing_reports_persisted_section_metadata` | PASS |
+| `tests/memory_jobs_contract.rs::memory_stage1_claim_respects_freshness_lease_backoff_and_retry_budget` | PASS |
+| `tests/memory_jobs_contract.rs::memory_stage1_success_and_no_output_update_jobs_and_outputs_atomically` | PASS |
+| `tests/memory_jobs_contract.rs::memory_stage1_running_cap_and_workspace_isolation` | PASS |
 
 The 78-selector frozen batch re-verified locally under Docker
 (`rust:1.97.1-bookworm` on `codex-test-net`, with `KOGWISTAR_POSTGRES_DSN`
@@ -254,6 +268,8 @@ including lib unit tests, the parser-worker suite, and the PostgreSQL e2e,
 cross-process queue, and cutover rollback suites, plus the four new
 thread-section contract tests. `cargo fmt` and our-crate
 `cargo clippy --all-targets` are clean.
+The current 81-selector batch including the memory-job slice re-verified
+under the same gate: 102/102 passed.
 
 Validation: `cargo test --all-targets` passed 74/74 frozen selectors on Linux
 with Rust 1.100.1. `cargo fmt --check` and
@@ -311,14 +327,14 @@ current 78-test batch including the thread-section slice.
 | CODEX-04 | Implement persistent and ephemeral `AttachmentStore` behavior | PASS: in-memory backend |
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
-| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, idempotent maintenance, legacy feedback-log reads through an injected source, owned maintenance scheduler, the `KogwistarStateFacade` call boundary with restart recovery, guardian review-feedback retention caps, remote-control enrollment CRUD, and thread-section CRUD/listing/gap-ordered membership PASS; the remaining concrete `StateRuntime` surfaces (memories stage1/stage2 pipeline) and an in-process Codex consumer remain OPEN. See `doc/state_runtime_seam.md` |
+| CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, idempotent maintenance, legacy feedback-log reads through an injected source, owned maintenance scheduler, the `KogwistarStateFacade` call boundary with restart recovery, guardian review-feedback retention caps, remote-control enrollment CRUD, thread-section CRUD/listing/gap-ordered membership, and the stage-1 memory extraction job lifecycle (ownership-token claims, freshness skips, retry backoff/budget, running cap) PASS; the remaining concrete `StateRuntime` surfaces (memories stage-2 global consolidation, startup stage-1 claims, retention pruning) and an in-process Codex consumer remain OPEN. See `doc/state_runtime_seam.md` |
 | CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, LLM-Wiki MCP recall/review/capture, bounded evidence extraction, review-backed consolidation, extraction leases with idempotency keys, consolidation singleton fencing, ACL capture gates, and deletion tombstone/retraction PASS; full Codex E2E remains OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | PASS: pinned Rust worker, page-index Markdown validation, atomic graph ingestion, idempotent re-ingestion, and attachment-to-parser Markdown lineage PASS on in-memory backend; OCR/layerwise/provider ingestion remain OPEN; Agent governance PASS on in-memory backend; Agent Suite is optional orchestration only |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | COMPLETE: PostgreSQL adapters are wired through one `KogwistarBackend`; e2e PostgreSQL 5/5, cross-process queue 4/4, and cutover rollback 3/3 passed under Docker against `pgvector/pgvector:pg15`. `cargo test --all-targets` and clippy `--all-targets -D warnings` also passed; GitHub Actions run 50852838634 passed the same gates on `ubuntu-latest`. |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | COMPLETE: the pinned-vendor Linux debug binary wires ThreadStore, AttachmentStore, and AgentGraphStore into `ThreadManager`; a real turn against `pgvector/pgvector:pg15` completed with 16 history items at revision 14, and PostgreSQL contains 17 `codex.thread_item` nodes through ordinal 15 plus 31 `entity_events`. The binary now initializes the graph schema exactly as the contract-test factory does. Native Windows linking remains the separate CODEX-12 blocker. |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batches are 78/78 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
+The frozen batches are 81/81 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
 In-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.
