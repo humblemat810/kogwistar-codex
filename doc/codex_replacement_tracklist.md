@@ -296,6 +296,10 @@ The current 72-test state-runtime/memory-governance batch passed 72/72
 locally under Docker with `cargo clippy --all-targets -- -D warnings`;
 GitHub Actions run 51004691450 passed all steps on `ubuntu-latest` for the
 same 72-test batch.
+GitHub Actions run 51047292550 passed all steps on `ubuntu-latest` for the
+74-test batch including the guardian-feedback and remote-control slices.
+GitHub Actions run 51059981259 passed all steps on `ubuntu-latest` for the
+current 78-test batch including the thread-section slice.
 
 ## Integration Items
 
