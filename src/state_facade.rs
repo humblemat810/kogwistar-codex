@@ -3,8 +3,9 @@ use std::sync::Arc;
 use kogwistar_store::{EventWriteStore, GraphMutationStore, ProjectionWriteStore};
 
 use crate::{
-    goal_store::KogwistarGoalStore, log_store::KogwistarLogStore,
-    project_store::KogwistarProjectStore, read_state_store::KogwistarReadStateStore,
+    goal_store::KogwistarGoalStore, guardian_feedback::KogwistarGuardianFeedback,
+    log_store::KogwistarLogStore, project_store::KogwistarProjectStore,
+    read_state_store::KogwistarReadStateStore, remote_control::KogwistarRemoteControl,
     thread_store::KogwistarThreadStore,
 };
 
@@ -19,6 +20,8 @@ pub struct KogwistarStateFacade<S> {
     read_state: KogwistarReadStateStore<S>,
     projects: KogwistarProjectStore<S>,
     logs: KogwistarLogStore<S>,
+    guardian_feedback: KogwistarGuardianFeedback<S>,
+    remote_control: KogwistarRemoteControl<S>,
 }
 
 impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
@@ -31,7 +34,12 @@ impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
             goals: KogwistarGoalStore::new(Arc::clone(&store), workspace_id.clone()),
             read_state: KogwistarReadStateStore::new(Arc::clone(&store), workspace_id.clone()),
             projects: KogwistarProjectStore::new(Arc::clone(&store), workspace_id.clone()),
-            logs: KogwistarLogStore::new(store, workspace_id),
+            logs: KogwistarLogStore::new(Arc::clone(&store), workspace_id.clone()),
+            guardian_feedback: KogwistarGuardianFeedback::new(
+                Arc::clone(&store),
+                workspace_id.clone(),
+            ),
+            remote_control: KogwistarRemoteControl::new(store, workspace_id),
         }
     }
 
@@ -53,5 +61,13 @@ impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
 
     pub fn logs(&self) -> &KogwistarLogStore<S> {
         &self.logs
+    }
+
+    pub fn guardian_feedback(&self) -> &KogwistarGuardianFeedback<S> {
+        &self.guardian_feedback
+    }
+
+    pub fn remote_control(&self) -> &KogwistarRemoteControl<S> {
+        &self.remote_control
     }
 }

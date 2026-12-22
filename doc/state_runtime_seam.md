@@ -45,6 +45,13 @@ modified to hide this constraint.
   project, and log surfaces over the same canonical Kogwistar event stream.
   Dropping the facade and rebuilding it over the same store recovers identical
   state, so a process restart needs no separate recovery path.
+- Retain bounded guardian review feedback with the upstream size guard,
+  per-thread record cap, and global record/byte budgets; retention is derived
+  deterministically from the append-only event log.
+- Persist remote-control enrollments under the upstream
+  `(websocket_url, account_id, app_server_client_name)` key, including the
+  empty-client-name key and the upsert conflict rule that updates server
+  identity while preserving the stored enabled flag.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -61,7 +68,7 @@ missing checkpoint therefore does not become a second source of truth.
 ## Remaining Work
 
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
-  for this seam: memories (v1/v2), remote control, guardian feedback, thread
+  for this seam: the memories stage1/stage2 job pipeline (v1/v2), thread
   sections, and recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
   real turn, rather than direct contract tests of the facade surfaces.
