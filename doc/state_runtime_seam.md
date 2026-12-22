@@ -31,6 +31,20 @@ modified to hide this constraint.
 - Delete a goal while returning the previous snapshot.
 - Preserve and clear continuation deferrals.
 - Isolate event namespaces by workspace and thread.
+- Read legacy feedback logs from a previous Codex log directory through an
+  injected `LegacyFeedbackLogSource`; with no legacy source configured the
+  query returns an empty vector instead of failing, matching upstream
+  `StateRuntime` behavior when the legacy database does not exist.
+- Own background log maintenance through `KogwistarLogMaintenance`: the
+  scheduler repeatedly runs the same idempotent prune-and-rebuild pass that an
+  operator can invoke manually, and `close` deterministically stops it. This
+  replaces the concrete `SqliteReclamationWorker` lifecycle inside
+  `StateRuntime` with an explicitly owned, testable task.
+- Serve the concrete `StateRuntime` call boundary through
+  `KogwistarStateFacade`: one facade exposes the thread, goal, read-state,
+  project, and log surfaces over the same canonical Kogwistar event stream.
+  Dropping the facade and rebuilding it over the same store recovers identical
+  state, so a process restart needs no separate recovery path.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -46,7 +60,8 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
-- Legacy log-database reads, scheduler ownership, and the other concrete
-  `StateRuntime` surfaces.
-- A real Codex call-boundary facade with an end-to-end consumer, rather than an
-  adapter-only claim of completed `StateRuntime` replacement.
+- The remaining concrete `StateRuntime` surfaces that are still out of scope
+  for this seam: memories (v1/v2), remote control, guardian feedback, thread
+  sections, and recovery helpers.
+- An in-process Codex consumer that drives `KogwistarStateFacade` through a
+  real turn, rather than direct contract tests of the facade surfaces.

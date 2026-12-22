@@ -1,8 +1,15 @@
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
 use codex_state::{LogEntry, LogQuery};
-use kogwistar_codex::KogwistarLogStore;
-use kogwistar_store::{NamedProjectionWrite, ProjectionReadStore, ProjectionWriteStore};
+use kogwistar_codex::{KogwistarLogMaintenance, KogwistarLogStore, LegacyFeedbackLogSource};
+use kogwistar_store::{
+    EventReadStore, NamedProjectionWrite, ProjectionReadStore, ProjectionWriteStore,
+};
 
 fn entry(
     ts: i64,
@@ -170,5 +177,121 @@ async fn log_maintenance_pruning_is_idempotent_across_partitions() {
             .unwrap()
             .len(),
         1_000
+    );
+}
+
+#[derive(Default)]
+struct RecordingLegacySource {
+    calls: std::sync::Mutex<Vec<Vec<String>>>,
+    fail: AtomicBool,
+}
+
+#[async_trait]
+impl LegacyFeedbackLogSource for RecordingLegacySource {
+    async fn legacy_feedback_logs(&self, thread_ids: &[&str]) -> anyhow::Result<Vec<u8>> {
+        self.calls.lock().unwrap().push(
+            thread_ids
+                .iter()
+                .map(|thread_id| (*thread_id).to_owned())
+                .collect(),
+        );
+        if self.fail.load(Ordering::SeqCst) {
+            anyhow::bail!("legacy log database is unreadable");
+        }
+        Ok(b"legacy feedback lines".to_vec())
+    }
+}
+
+#[tokio::test]
+async fn legacy_feedback_logs_parity_without_source_and_injected_source() {
+    let store = KogwistarLogStore::new(common::backend(), "workspace-a");
+    assert!(
+        store
+            .query_legacy_feedback_logs_for_threads(&["thread-one"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .query_legacy_feedback_logs_for_threads(&[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let source = Arc::new(RecordingLegacySource::default());
+    let legacy: Arc<dyn LegacyFeedbackLogSource> = source.clone();
+    let store = store.with_legacy_source(legacy);
+    assert!(
+        store
+            .query_legacy_feedback_logs_for_threads(&[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(source.calls.lock().unwrap().is_empty());
+    let logs = store
+        .query_legacy_feedback_logs_for_threads(&["thread-one", "thread-two"])
+        .await
+        .unwrap();
+    assert_eq!(logs, b"legacy feedback lines");
+    assert_eq!(
+        source.calls.lock().unwrap().as_slice(),
+        [vec!["thread-one".to_owned(), "thread-two".to_owned()]]
+    );
+    source.fail.store(true, Ordering::SeqCst);
+    assert!(
+        store
+            .query_legacy_feedback_logs_for_threads(&["thread-one"])
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn log_maintenance_scheduler_prunes_idempotently_and_close_stops_it() {
+    let backend = common::backend();
+    let logs = Arc::new(KogwistarLogStore::new(backend.clone(), "workspace-a"));
+    let entries = (0..=1_000)
+        .map(|index| entry(index, "INFO", Some("thread-one"), Some("process-one"), "x"))
+        .collect::<Vec<_>>();
+    logs.insert_logs(&entries).await.unwrap();
+    let latest_seq = logs.checkpoint_seq().await.unwrap();
+    let namespace = "codex.logs:workspace-a";
+    backend
+        .replace_named_projection(
+            namespace,
+            "log_state",
+            NamedProjectionWrite {
+                payload: serde_json::from_value(serde_json::json!({"last_seq": latest_seq}))
+                    .unwrap(),
+                last_authoritative_seq: 0,
+                last_materialized_seq: 0,
+                projection_schema_version: 1,
+                materialization_status: "materialized".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(logs.checkpoint_seq().await.unwrap(), Some(0));
+
+    let handle = KogwistarLogMaintenance::new(Arc::clone(&logs), Duration::from_millis(10)).spawn();
+    let mut repaired = None;
+    for _ in 0..500 {
+        if logs.checkpoint_seq().await.unwrap() == latest_seq {
+            repaired = latest_seq;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(repaired, latest_seq);
+    handle.close().await;
+    let events_after_close = backend.latest_event_seq(namespace).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(logs.checkpoint_seq().await.unwrap(), latest_seq);
+    assert_eq!(
+        backend.latest_event_seq(namespace).await.unwrap(),
+        events_after_close
     );
 }

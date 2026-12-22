@@ -22,6 +22,7 @@ mod original_history;
 mod project_store;
 mod queue_store;
 mod read_state_store;
+mod state_facade;
 mod store;
 mod thread_store;
 
@@ -41,10 +42,13 @@ pub use history_memory::{
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
 pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
-pub use log_store::KogwistarLogStore;
+pub use log_store::{
+    KogwistarLogMaintenance, KogwistarLogStore, KogwistarMaintenanceHandle, LegacyFeedbackLogSource,
+};
 pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryPipelineError};
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;
 pub use queue_store::KogwistarQueueStore;
 pub use read_state_store::KogwistarReadStateStore;
+pub use state_facade::KogwistarStateFacade;
 pub use thread_store::KogwistarThreadStore;
