@@ -26,6 +26,7 @@ mod read_state_store;
 mod remote_control;
 mod state_facade;
 mod store;
+mod thread_sections;
 mod thread_store;
 
 pub use agent_graph_store::KogwistarAgentGraphStore;
@@ -55,4 +56,5 @@ pub use queue_store::KogwistarQueueStore;
 pub use read_state_store::KogwistarReadStateStore;
 pub use remote_control::KogwistarRemoteControl;
 pub use state_facade::KogwistarStateFacade;
+pub use thread_sections::KogwistarThreadSections;
 pub use thread_store::KogwistarThreadStore;

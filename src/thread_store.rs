@@ -28,7 +28,7 @@ use crate::store::{
     EDGES_TABLE, NODES_TABLE, is_tombstoned, metadata, mutation, read_records, scope,
 };
 
-const THREAD_KIND: &str = "codex.thread";
+pub(crate) const THREAD_KIND: &str = "codex.thread";
 const THREAD_ITEM_KIND: &str = "codex.thread_item";
 const PARENT_EDGE_KIND: &str = "codex.thread.parent";
 const FORK_EDGE_KIND: &str = "codex.thread.forked_from";
@@ -336,6 +336,23 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
         } else {
             None
         };
+        let section = match string_metadata(&record, "thread_section_id").as_deref() {
+            Some(section_id) => crate::thread_sections::read_thread_section(
+                self.store.as_ref(),
+                &self.scope,
+                section_id,
+            )
+            .await
+            .map_err(|error| ThreadStoreError::Internal {
+                message: error.to_string(),
+            })?,
+            None => None,
+        };
+        let section_position = record
+            .metadata
+            .get("section_position")
+            .and_then(Value::as_i64);
+        let section_entered_at = optional_timestamp_metadata(&record, "section_entered_at")?;
         Ok(StoredThread {
             creator_user_id: created
                 .creator_user_id
@@ -374,9 +391,9 @@ impl<S: GraphMutationStore> KogwistarThreadStore<S> {
                 .or(patch.updated_at)
                 .unwrap_or(timestamp_metadata(&record, "updated_at")?),
             archived_at,
-            section: None,
-            section_position: None,
-            section_entered_at: None,
+            section,
+            section_position,
+            section_entered_at,
             project_id: patch.project_id.clone().flatten(),
             daybreak_enabled: patch.daybreak_enabled,
             cwd: patch
@@ -1290,11 +1307,11 @@ fn lineage_edge(kind: &str, source_thread_id: ThreadId, target_thread_id: Thread
     }
 }
 
-fn thread_record_id(thread_id: ThreadId) -> String {
+pub(crate) fn thread_record_id(thread_id: ThreadId) -> String {
     format!("codex.thread:{thread_id}")
 }
 
-fn string_metadata(record: &GraphRecord, key: &str) -> Option<String> {
+pub(crate) fn string_metadata(record: &GraphRecord, key: &str) -> Option<String> {
     record
         .metadata
         .get(key)

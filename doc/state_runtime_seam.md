@@ -52,6 +52,11 @@ modified to hide this constraint.
   `(websocket_url, account_id, app_server_client_name)` key, including the
   empty-client-name key and the upsert conflict rule that updates server
   identity while preserving the stored enabled flag.
+- Persist independently named thread sections with a synthesized, immutable
+  pinned identity, cursor-paginated listings, and gap-based membership
+  ordering: appends step by a fixed gap, inserts split midpoints, and
+  exhausted dense ranks renumber before retrying once. Thread metadata reads
+  resolve the live section identity instead of hardcoded placeholders.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -68,7 +73,7 @@ missing checkpoint therefore does not become a second source of truth.
 ## Remaining Work
 
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
-  for this seam: the memories stage1/stage2 job pipeline (v1/v2), thread
-  sections, and recovery helpers.
+  for this seam: the memories stage1/stage2 job pipeline (v1/v2) and recovery
+  helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
   real turn, rather than direct contract tests of the facade surfaces.

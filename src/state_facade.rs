@@ -6,7 +6,7 @@ use crate::{
     goal_store::KogwistarGoalStore, guardian_feedback::KogwistarGuardianFeedback,
     log_store::KogwistarLogStore, project_store::KogwistarProjectStore,
     read_state_store::KogwistarReadStateStore, remote_control::KogwistarRemoteControl,
-    thread_store::KogwistarThreadStore,
+    thread_sections::KogwistarThreadSections, thread_store::KogwistarThreadStore,
 };
 
 /// Concrete call-boundary facade replacing the SQLite `codex_state::StateRuntime`
@@ -22,6 +22,7 @@ pub struct KogwistarStateFacade<S> {
     logs: KogwistarLogStore<S>,
     guardian_feedback: KogwistarGuardianFeedback<S>,
     remote_control: KogwistarRemoteControl<S>,
+    thread_sections: KogwistarThreadSections<S>,
 }
 
 impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
@@ -39,6 +40,7 @@ impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
                 Arc::clone(&store),
                 workspace_id.clone(),
             ),
+            thread_sections: KogwistarThreadSections::new(Arc::clone(&store), workspace_id.clone()),
             remote_control: KogwistarRemoteControl::new(store, workspace_id),
         }
     }
@@ -69,5 +71,9 @@ impl<S: GraphMutationStore + EventWriteStore + ProjectionWriteStore + 'static>
 
     pub fn remote_control(&self) -> &KogwistarRemoteControl<S> {
         &self.remote_control
+    }
+
+    pub fn thread_sections(&self) -> &KogwistarThreadSections<S> {
+        &self.thread_sections
     }
 }
