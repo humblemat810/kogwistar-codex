@@ -296,6 +296,9 @@ impl<S: GraphMutationStore, E: HistoryEmbedder> KogwistarHistoryMemory<S, E> {
         let evidence = hits
             .into_iter()
             .filter_map(|hit| {
+                if is_tombstoned(&hit.record) {
+                    return None;
+                }
                 let score = similarity_from_distance(Some(hit.distance), DistanceMetric::Cosine)?;
                 if score < threshold {
                     return None;

@@ -45,7 +45,7 @@ pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::{
     KogwistarLogMaintenance, KogwistarLogStore, KogwistarMaintenanceHandle, LegacyFeedbackLogSource,
 };
-pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryPipelineError};
+pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryAccessGate, MemoryPipelineError};
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;
 pub use queue_store::KogwistarQueueStore;
