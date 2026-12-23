@@ -68,6 +68,18 @@ modified to hide this constraint.
   that preserves selection-flagged and fresh rows. The startup claim result is
   a deliberate seam deviation: it returns thread id, source update time, and an
   ownership token instead of the vendor's full `ThreadMetadata`.
+ - Orchestrate the stage-1 extraction worker: one attempt claims startup jobs
+   with the worker's idle-age and source filters, runs the extractor per claim,
+   and finalizes each job through the ownership-guarded completion paths,
+   including the vendor empty-raw rule (`Some("")` raw memory counts as a
+   no-output success) and the retry-backoff failure path. The run summary
+   reports claimed, with-output, no-output, and failed counts. Three deliberate
+   seam deviations: the extractor is an injected `Stage1Extractor` trait instead
+   of the vendor's `job::sample` rollout reader, claims are processed
+   sequentially instead of the vendor's `buffer_unordered` fan-out, and
+   extraction errors are propagated into the job failure record instead of
+   being swallowed; the rate-limit guard and metrics reporting belong to the
+   in-process consumer slice.
 - Run the stage-2 pipeline data surfaces: phase-2 input selection ranks
   non-empty outputs of memory-enabled threads by usage count then in-window
   recency and returns the top rows thread-id ascending, the global stage-1
@@ -111,6 +123,9 @@ missing checkpoint therefore does not become a second source of truth.
   spawned `codex_core` thread, and as a single attempt instead of the
   vendor's background `tokio::spawn` interval loop; the real spawn loop and
   workspace implementation belong to the in-process consumer slice.
+  The stage-1 extraction worker (`Phase1Worker::run_once`) is likewise a single
+  attempt without the vendor's startup spawn loop, rate-limit guard, or
+  metrics reporting; those also belong to the in-process consumer slice.
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
   for this seam: recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
