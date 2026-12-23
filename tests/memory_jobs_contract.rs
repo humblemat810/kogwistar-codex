@@ -2,10 +2,14 @@ mod common;
 
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::{SessionSource, ThreadMemoryMode};
 use codex_state::{Phase2JobClaimOutcome, Stage1JobClaimOutcome};
-use kogwistar_codex::{KogwistarMemoryJobs, Stage1JobRecord};
+use codex_thread_store::{ArchiveThreadParams, ThreadStore};
+use kogwistar_codex::{
+    KogwistarMemoryJobs, KogwistarThreadStore, Stage1JobRecord, Stage1StartupClaimParams,
+};
 use kogwistar_store::{
     GraphMutation, GraphMutationStore, GraphProjectionPageRead, GraphProjectionRead, GraphRecord,
     GraphScope, MetadataFilter,
@@ -14,7 +18,7 @@ use kogwistar_store_memory::InMemoryStore;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use common::{backend, thread_id};
+use common::{backend, create_thread_params, thread_id};
 
 async fn claim_token(
     jobs: &KogwistarMemoryJobs<InMemoryStore>,
@@ -154,6 +158,21 @@ async fn force_phase2_running_unowned(store: &Arc<InMemoryStore>) {
 async fn force_phase2_retry_available(store: &Arc<InMemoryStore>) {
     let mut record = read_node_record(store, PHASE2_RECORD_ID).await;
     record.metadata.remove("retry_at");
+    store
+        .apply_graph_mutations_atomic(vec![replace_mutation(record)])
+        .await
+        .unwrap();
+}
+
+async fn rewind_thread_updated_at(
+    store: &Arc<InMemoryStore>,
+    thread: ThreadId,
+    updated_at: DateTime<Utc>,
+) {
+    let mut record = read_node_record(store, &format!("codex.thread:{thread}")).await;
+    record
+        .metadata
+        .insert("updated_at".to_owned(), json!(updated_at.to_rfc3339()));
     store
         .apply_graph_mutations_atomic(vec![replace_mutation(record)])
         .await
@@ -657,5 +676,459 @@ async fn memory_phase2_failure_paths_floor_retries_and_recover_unowned_rows() {
         jobs.mark_global_phase2_job_failed_if_unowned(&token, "owned", 0)
             .await
             .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn memory_startup_claim_scans_idle_enabled_threads_and_respects_caps() {
+    let allowed = vec!["exec".to_owned()];
+
+    // scan_limit bounds the candidate scan before any staleness probe.
+    let scan_backend = backend();
+    let jobs = KogwistarMemoryJobs::new(scan_backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(scan_backend.clone(), "workspace-a");
+    let current = thread_id(900);
+    let oldest = thread_id(901);
+    let middle = thread_id(902);
+    let newest = thread_id(903);
+    for (thread, age_hours) in [(oldest, 5_i64), (middle, 4), (newest, 3)] {
+        threads
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+        rewind_thread_updated_at(
+            &scan_backend,
+            thread,
+            Utc::now() - Duration::hours(age_hours),
+        )
+        .await;
+    }
+    threads
+        .create_thread(create_thread_params(current))
+        .await
+        .unwrap();
+    let claims = jobs
+        .claim_stage1_jobs_for_startup(
+            current,
+            Stage1StartupClaimParams {
+                scan_limit: 2,
+                max_claimed: 5,
+                max_age_days: 30,
+                min_rollout_idle_hours: 2,
+                allowed_sources: &allowed,
+                lease_seconds: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].thread_id, newest);
+    assert_eq!(claims[1].thread_id, middle);
+    assert!(claims.iter().all(|claim| !claim.ownership_token.is_empty()));
+
+    // Zero caps short-circuit to empty results.
+    for (scan_limit, max_claimed) in [(0, 5), (5, 0)] {
+        assert!(
+            jobs.claim_stage1_jobs_for_startup(
+                current,
+                Stage1StartupClaimParams {
+                    scan_limit,
+                    max_claimed,
+                    max_age_days: 30,
+                    min_rollout_idle_hours: 2,
+                    allowed_sources: &allowed,
+                    lease_seconds: 3600,
+                },
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    // max_claimed bounds the returned claims, newest first.
+    let cap_backend = backend();
+    let jobs = KogwistarMemoryJobs::new(cap_backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(cap_backend.clone(), "workspace-a");
+    let current = thread_id(904);
+    let oldest = thread_id(905);
+    let middle = thread_id(906);
+    let newest = thread_id(907);
+    for (thread, age_hours) in [(oldest, 5_i64), (middle, 4), (newest, 3)] {
+        threads
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+        rewind_thread_updated_at(
+            &cap_backend,
+            thread,
+            Utc::now() - Duration::hours(age_hours),
+        )
+        .await;
+    }
+    threads
+        .create_thread(create_thread_params(current))
+        .await
+        .unwrap();
+    let claims = jobs
+        .claim_stage1_jobs_for_startup(
+            current,
+            Stage1StartupClaimParams {
+                scan_limit: 5,
+                max_claimed: 2,
+                max_age_days: 30,
+                min_rollout_idle_hours: 2,
+                allowed_sources: &allowed,
+                lease_seconds: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].thread_id, newest);
+    assert_eq!(claims[1].thread_id, middle);
+
+    // The filter matrix: idle window, memory mode, sources, archive state,
+    // current-thread exclusion, up-to-date outputs, and fresh foreign leases.
+    let matrix_backend = backend();
+    let jobs = KogwistarMemoryJobs::new(matrix_backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(matrix_backend.clone(), "workspace-a");
+    let current = thread_id(910);
+    let idle_new = thread_id(911);
+    let idle_old = thread_id(912);
+    let too_recent = thread_id(913);
+    let too_old = thread_id(914);
+    let archived = thread_id(915);
+    let disabled = thread_id(916);
+    let wrong_source = thread_id(917);
+    let blocked = thread_id(918);
+    let running = thread_id(919);
+    let other_worker = thread_id(920);
+
+    let now = Utc::now();
+    let three_hours_ago = now - Duration::hours(3);
+    let five_hours_ago = now - Duration::hours(5);
+    let five_hours_ago_secs = five_hours_ago.timestamp();
+
+    let mut disabled_params = create_thread_params(disabled);
+    disabled_params.metadata.memory_mode = ThreadMemoryMode::Disabled;
+    threads.create_thread(disabled_params).await.unwrap();
+    let mut cli_params = create_thread_params(wrong_source);
+    cli_params.source = SessionSource::Cli;
+    threads.create_thread(cli_params).await.unwrap();
+    for thread in [
+        current, idle_new, idle_old, too_recent, too_old, archived, blocked, running,
+    ] {
+        threads
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+    }
+    threads
+        .archive_thread(ArchiveThreadParams {
+            thread_id: archived,
+        })
+        .await
+        .unwrap();
+    rewind_thread_updated_at(&matrix_backend, idle_new, three_hours_ago).await;
+    rewind_thread_updated_at(&matrix_backend, idle_old, five_hours_ago).await;
+    rewind_thread_updated_at(&matrix_backend, too_old, now - Duration::days(40)).await;
+    rewind_thread_updated_at(&matrix_backend, archived, five_hours_ago).await;
+    rewind_thread_updated_at(&matrix_backend, disabled, five_hours_ago).await;
+    rewind_thread_updated_at(&matrix_backend, wrong_source, five_hours_ago).await;
+    rewind_thread_updated_at(&matrix_backend, blocked, five_hours_ago).await;
+    rewind_thread_updated_at(&matrix_backend, running, five_hours_ago).await;
+
+    // The blocked thread carries an up-to-date output at its current source.
+    let blocked_token =
+        claim_token(&jobs, blocked, other_worker, five_hours_ago_secs, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(
+            blocked,
+            &blocked_token,
+            five_hours_ago_secs,
+            "raw",
+            "summary",
+            None
+        )
+        .await
+        .unwrap()
+    );
+    // The running thread holds a fresh lease owned by another worker.
+    claim_token(&jobs, running, other_worker, five_hours_ago_secs, 3600, 4).await;
+
+    let claims = jobs
+        .claim_stage1_jobs_for_startup(
+            current,
+            Stage1StartupClaimParams {
+                scan_limit: 10,
+                max_claimed: 5,
+                max_age_days: 30,
+                min_rollout_idle_hours: 2,
+                allowed_sources: &allowed,
+                lease_seconds: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0].thread_id, idle_new);
+    assert_eq!(claims[0].source_updated_at, three_hours_ago.timestamp());
+    assert_eq!(claims[1].thread_id, idle_old);
+    assert_eq!(claims[1].source_updated_at, five_hours_ago_secs);
+    for claim in &claims {
+        let job = jobs
+            .get_stage1_job(claim.thread_id)
+            .await
+            .unwrap()
+            .expect("claimed job must exist");
+        assert_eq!(job.status, "running");
+        assert_eq!(job.worker_id, Some(current.to_string()));
+        assert_eq!(
+            job.ownership_token.as_deref(),
+            Some(claim.ownership_token.as_str())
+        );
+    }
+
+    // The blocked thread keeps its done job and the foreign lease is intact.
+    assert_eq!(job_record(&jobs, blocked).await.status, "done");
+    assert_eq!(
+        job_record(&jobs, running).await.worker_id,
+        Some(other_worker.to_string())
+    );
+}
+
+#[tokio::test]
+async fn memory_stage1_usage_records_bump_usage_count_and_last_usage() {
+    let backend = backend();
+    let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
+    let thread = thread_id(930);
+    let missing = thread_id(931);
+    let worker = thread_id(932);
+
+    let token = claim_token(&jobs, thread, worker, 100, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(thread, &token, 100, "raw", "summary", None)
+            .await
+            .unwrap()
+    );
+
+    // Empty input and missing outputs are no-ops.
+    assert_eq!(jobs.record_stage1_output_usage(&[]).await.unwrap(), 0);
+    assert_eq!(
+        jobs.record_stage1_output_usage(&[missing]).await.unwrap(),
+        0
+    );
+
+    // A recorded citation bumps the count and stamps the last usage.
+    let before = Utc::now().timestamp();
+    assert_eq!(jobs.record_stage1_output_usage(&[thread]).await.unwrap(), 1);
+    let output = jobs
+        .get_stage1_output(thread)
+        .await
+        .unwrap()
+        .expect("output must exist");
+    assert_eq!(output.usage_count, 1);
+    let first_usage = output.last_usage.expect("last_usage must be set");
+    assert!(first_usage >= before);
+    assert!(first_usage <= Utc::now().timestamp());
+
+    // Duplicate ids in one call accumulate, mirroring repeated SQL updates.
+    assert_eq!(
+        jobs.record_stage1_output_usage(&[thread, thread])
+            .await
+            .unwrap(),
+        2
+    );
+    let output = jobs
+        .get_stage1_output(thread)
+        .await
+        .unwrap()
+        .expect("output must exist");
+    assert_eq!(output.usage_count, 3);
+    assert!(output.last_usage.is_some_and(|last| last >= first_usage));
+
+    // Re-extraction replaces content but preserves the usage columns.
+    let token = claim_token(&jobs, thread, worker, 200, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(thread, &token, 200, "raw v2", "summary v2", Some("slug"))
+            .await
+            .unwrap()
+    );
+    let output = jobs
+        .get_stage1_output(thread)
+        .await
+        .unwrap()
+        .expect("output must exist");
+    assert_eq!(output.source_updated_at, 200);
+    assert_eq!(output.raw_memory, "raw v2");
+    assert_eq!(output.rollout_summary, "summary v2");
+    assert_eq!(output.rollout_slug.as_deref(), Some("slug"));
+    assert_eq!(output.usage_count, 3);
+    assert_eq!(output.last_usage, Some(first_usage));
+
+    // The phase-2 selection baseline also survives a re-extraction.
+    let output_id = format!("codex.memory.stage1_output:{thread}");
+    let mut record = read_node_record(&backend, &output_id).await;
+    record
+        .metadata
+        .insert("selected_for_phase2".to_owned(), json!(true));
+    record.metadata.insert(
+        "selected_for_phase2_source_updated_at".to_owned(),
+        json!(200),
+    );
+    backend
+        .apply_graph_mutations_atomic(vec![replace_mutation(record)])
+        .await
+        .unwrap();
+    let token = claim_token(&jobs, thread, worker, 300, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(thread, &token, 300, "raw v3", "summary v3", None)
+            .await
+            .unwrap()
+    );
+    let record = read_node_record(&backend, &output_id).await;
+    assert_eq!(
+        record
+            .metadata
+            .get("selected_for_phase2")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        record
+            .metadata
+            .get("selected_for_phase2_source_updated_at")
+            .and_then(Value::as_i64),
+        Some(200)
+    );
+    let output = jobs
+        .get_stage1_output(thread)
+        .await
+        .unwrap()
+        .expect("output must exist");
+    assert_eq!(output.usage_count, 3);
+    assert_eq!(output.last_usage, Some(first_usage));
+}
+
+#[tokio::test]
+async fn memory_retention_pruning_preserves_selected_rows_and_respects_limit() {
+    let backend = backend();
+    let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
+    let worker = thread_id(950);
+    let now = Utc::now().timestamp();
+    let stale = now - 40 * 86_400;
+    let tie = thread_id(938);
+    let stale_a = thread_id(939);
+    let stale_b = thread_id(941);
+    let selected = thread_id(942);
+    let fresh_used = thread_id(943);
+    let fresh_unused = thread_id(944);
+
+    async fn seed_output(
+        jobs: &KogwistarMemoryJobs<InMemoryStore>,
+        thread: ThreadId,
+        worker: ThreadId,
+        source: i64,
+    ) {
+        let token = claim_token(jobs, thread, worker, source, 3600, 4).await;
+        assert!(
+            jobs.mark_stage1_job_succeeded(thread, &token, source, "raw", "summary", None)
+                .await
+                .unwrap()
+        );
+    }
+    seed_output(&jobs, tie, worker, stale).await;
+    seed_output(&jobs, stale_a, worker, stale).await;
+    seed_output(&jobs, stale_b, worker, stale).await;
+    seed_output(&jobs, selected, worker, stale).await;
+    seed_output(&jobs, fresh_used, worker, now - 86_400).await;
+    seed_output(&jobs, fresh_unused, worker, now - 86_400).await;
+
+    // stale_b was cited once but is now older than the retention window.
+    let mut record =
+        read_node_record(&backend, &format!("codex.memory.stage1_output:{stale_b}")).await;
+    record.metadata.insert("usage_count".to_owned(), json!(1));
+    record
+        .metadata
+        .insert("last_usage".to_owned(), json!(now - 35 * 86_400));
+    backend
+        .apply_graph_mutations_atomic(vec![replace_mutation(record)])
+        .await
+        .unwrap();
+
+    // The selected baseline is preserved regardless of age.
+    let mut record =
+        read_node_record(&backend, &format!("codex.memory.stage1_output:{selected}")).await;
+    record
+        .metadata
+        .insert("selected_for_phase2".to_owned(), json!(true));
+    record.metadata.insert(
+        "selected_for_phase2_source_updated_at".to_owned(),
+        json!(stale),
+    );
+    backend
+        .apply_graph_mutations_atomic(vec![replace_mutation(record)])
+        .await
+        .unwrap();
+
+    // fresh_used was cited now; fresh_unused never was but is within window.
+    assert_eq!(
+        jobs.record_stage1_output_usage(&[fresh_used])
+            .await
+            .unwrap(),
+        1
+    );
+
+    // A zero limit is a no-op.
+    assert_eq!(
+        jobs.prune_stage1_outputs_for_retention(30, 0)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(jobs.get_stage1_output(tie).await.unwrap().is_some());
+
+    // The limit prunes stalest-first: recency, then source_updated_at, then
+    // thread id, so the tied tie row (smaller id) goes before stale_a.
+    assert_eq!(
+        jobs.prune_stage1_outputs_for_retention(30, 1)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(jobs.get_stage1_output(tie).await.unwrap().is_none());
+    assert!(jobs.get_stage1_output(stale_a).await.unwrap().is_some());
+
+    assert_eq!(
+        jobs.prune_stage1_outputs_for_retention(30, 1)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(jobs.get_stage1_output(stale_a).await.unwrap().is_none());
+
+    assert_eq!(
+        jobs.prune_stage1_outputs_for_retention(30, 10)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(jobs.get_stage1_output(stale_b).await.unwrap().is_none());
+
+    // The selected baseline and fresh rows survive; another pass is a no-op.
+    assert!(jobs.get_stage1_output(selected).await.unwrap().is_some());
+    assert!(jobs.get_stage1_output(fresh_used).await.unwrap().is_some());
+    assert!(
+        jobs.get_stage1_output(fresh_unused)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        jobs.prune_stage1_outputs_for_retention(30, 10)
+            .await
+            .unwrap(),
+        0
     );
 }

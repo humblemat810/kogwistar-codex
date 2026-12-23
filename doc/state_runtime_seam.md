@@ -62,6 +62,12 @@ modified to hide this constraint.
   retry backoff, a three-attempt budget that advanced input watermarks reset,
   and a cross-key running cap. Completions are ownership-guarded and output
   upserts never regress a newer source.
+- Run the stage-1 startup-claims, usage recording, and retention pruning
+  surfaces: idle enabled-thread scans with source filters and scan/claim caps,
+  per-citation usage counts with last-usage stamps, and stalest-first pruning
+  that preserves selection-flagged and fresh rows. The startup claim result is
+  a deliberate seam deviation: it returns thread id, source update time, and an
+  ownership token instead of the vendor's full `ThreadMetadata`.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -79,6 +85,6 @@ missing checkpoint therefore does not become a second source of truth.
 
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
   for this seam: the memories stage-2 global consolidation job pipeline,
-  startup stage-1 claims, retention pruning, and recovery helpers.
+  and recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
   real turn, rather than direct contract tests of the facade surfaces.

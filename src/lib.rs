@@ -50,7 +50,10 @@ pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::{
     KogwistarLogMaintenance, KogwistarLogStore, KogwistarMaintenanceHandle, LegacyFeedbackLogSource,
 };
-pub use memory_jobs::{KogwistarMemoryJobs, Phase2JobRecord, Stage1JobRecord, Stage1OutputRecord};
+pub use memory_jobs::{
+    KogwistarMemoryJobs, Phase2JobRecord, Stage1JobRecord, Stage1OutputRecord, Stage1StartupClaim,
+    Stage1StartupClaimParams,
+};
 pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryAccessGate, MemoryPipelineError};
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;

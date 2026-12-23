@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::SessionSource;
 use codex_state::{Phase2JobClaimOutcome, Stage1JobClaimOutcome};
 use kogwistar_store::{GraphMutation, GraphMutationStore, GraphRecord, GraphScope};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::store::{NODES_TABLE, is_tombstoned, metadata, mutation, read_records, scope};
+use crate::store::{NODES_TABLE, is_tombstoned, mutation, read_records, scope};
 
 const JOB_KIND_MEMORY_STAGE1: &str = "memory_stage1";
 const JOB_RECORD_KIND: &str = "codex.memory.job";
@@ -26,7 +27,8 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 /// mutations within the process, mirroring the vendor's `BEGIN IMMEDIATE`
 /// serialization seam. The global phase-2 consolidation singleton mirrors the
 /// vendor claim, heartbeat, and finish lifecycle including cooldown and
-/// selection-flag rewriting.
+/// selection-flag rewriting. Startup claims, output usage recording, and
+/// retention pruning mirror the vendor scan, usage, and prune SQL.
 pub struct KogwistarMemoryJobs<S> {
     store: Arc<S>,
     workspace_id: String,
@@ -52,6 +54,30 @@ pub struct Stage1OutputRecord {
     pub rollout_summary: String,
     pub rollout_slug: Option<String>,
     pub generated_at: i64,
+    pub usage_count: i64,
+    pub last_usage: Option<i64>,
+}
+
+/// Parameters mirroring the vendor `Stage1StartupClaimParams` startup scan.
+#[derive(Clone, Copy, Debug)]
+pub struct Stage1StartupClaimParams<'a> {
+    pub scan_limit: usize,
+    pub max_claimed: usize,
+    pub max_age_days: i64,
+    pub min_rollout_idle_hours: i64,
+    pub allowed_sources: &'a [String],
+    pub lease_seconds: i64,
+}
+
+/// A claimed startup stage-1 job. The vendor returns the full thread
+/// `ThreadMetadata`; this seam returns the identity the startup worker needs:
+/// the thread, the source watermark the claim was made against, and the
+/// ownership token guarding the job lease.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stage1StartupClaim {
+    pub thread_id: ThreadId,
+    pub source_updated_at: i64,
+    pub ownership_token: String,
 }
 
 /// Persisted stage-1 job row, mirroring the vendor `jobs` columns.
@@ -240,7 +266,9 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
 
     /// Mark a claimed job successful and upsert its output. The job update is
     /// ownership-guarded; the output upsert only replaces when the supplied
-    /// source is at least as new as the persisted output.
+    /// source is at least as new as the persisted output and, like the vendor
+    /// column-scoped upsert, preserves usage counters and the phase-2
+    /// selection baseline across replacements.
     pub async fn mark_stage1_job_succeeded(
         &self,
         thread_id: ThreadId,
@@ -260,11 +288,23 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
         let now = Utc::now().timestamp();
         finish_job(&mut job, "done", now);
         let mut mutations = vec![mutation(&self.scope(), "node", "REPLACE", job)];
-        let replaces = match self.read_output(thread_id).await? {
-            Some(record) => source_updated_at >= output_from_record(&record)?.source_updated_at,
+        let existing_output = self.read_output(thread_id).await?;
+        let replaces = match &existing_output {
+            Some(record) => source_updated_at >= output_from_record(record)?.source_updated_at,
             None => true,
         };
         if replaces {
+            let mut output_metadata = existing_output
+                .as_ref()
+                .map(|record| record.metadata.clone())
+                .unwrap_or_default();
+            output_metadata.insert("codex_kind".to_owned(), json!(OUTPUT_RECORD_KIND));
+            output_metadata.insert("thread_id".to_owned(), json!(thread_id.to_string()));
+            output_metadata.insert("source_updated_at".to_owned(), json!(source_updated_at));
+            output_metadata.insert("raw_memory".to_owned(), json!(raw_memory));
+            output_metadata.insert("rollout_summary".to_owned(), json!(rollout_summary));
+            output_metadata.insert("rollout_slug".to_owned(), json!(rollout_slug));
+            output_metadata.insert("generated_at".to_owned(), json!(now));
             mutations.push(mutation(
                 &self.scope(),
                 "node",
@@ -272,15 +312,7 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
                 GraphRecord {
                     id: output_record_id(thread_id),
                     document: None,
-                    metadata: metadata([
-                        ("codex_kind".to_owned(), json!(OUTPUT_RECORD_KIND)),
-                        ("thread_id".to_owned(), json!(thread_id.to_string())),
-                        ("source_updated_at".to_owned(), json!(source_updated_at)),
-                        ("raw_memory".to_owned(), json!(raw_memory)),
-                        ("rollout_summary".to_owned(), json!(rollout_summary)),
-                        ("rollout_slug".to_owned(), json!(rollout_slug)),
-                        ("generated_at".to_owned(), json!(now)),
-                    ]),
+                    metadata: output_metadata,
                     embedding: None,
                 },
             ));
@@ -373,6 +405,254 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
     }
 }
 
+impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
+    /// Record usage for cited stage-1 outputs. Each thread id increments the
+    /// persisted `usage_count` by one and stamps `last_usage` with the current
+    /// Unix timestamp; missing rows are ignored, and duplicate ids in one call
+    /// accumulate, mirroring repeated vendor SQL updates.
+    pub async fn record_stage1_output_usage(&self, thread_ids: &[ThreadId]) -> Result<usize> {
+        if thread_ids.is_empty() {
+            return Ok(0);
+        }
+        let _guard = self.operation_lock.lock().await;
+        let now = Utc::now().timestamp();
+        let mut existing: Vec<(ThreadId, GraphRecord)> = Vec::new();
+        for thread_id in thread_ids {
+            if existing
+                .iter()
+                .any(|(existing_id, _)| existing_id == thread_id)
+            {
+                continue;
+            }
+            if let Some(record) = self.read_output(*thread_id).await? {
+                existing.push((*thread_id, record));
+            }
+        }
+        let mut mutations = Vec::new();
+        let mut updated = 0;
+        for (thread_id, mut record) in existing {
+            let occurrences = thread_ids
+                .iter()
+                .filter(|candidate| **candidate == thread_id)
+                .count();
+            let base = integer_field(&record, "usage_count").unwrap_or(0);
+            record.metadata.insert(
+                "usage_count".to_owned(),
+                json!(base.saturating_add(i64::try_from(occurrences).unwrap_or(i64::MAX))),
+            );
+            record.metadata.insert("last_usage".to_owned(), json!(now));
+            mutations.push(mutation(&self.scope(), "node", "REPLACE", record));
+            updated += occurrences;
+        }
+        if mutations.is_empty() {
+            return Ok(updated);
+        }
+        self.apply(mutations).await?;
+        Ok(updated)
+    }
+
+    /// Select and claim stage-1 startup jobs for stale threads, mirroring the
+    /// vendor scan: active, memory-enabled threads whose `updated_at` falls
+    /// inside the `[idle, max-age]` window, excluding the current thread and
+    /// filtered sources, ordered newest first and bounded by `scan_limit`
+    /// before the memory-staleness probe, returning at most `max_claimed`
+    /// claims. Each claim delegates to [`Self::try_claim_stage1_job`], so
+    /// freshness, lease, backoff, budget, and running-cap skips still apply.
+    pub async fn claim_stage1_jobs_for_startup(
+        &self,
+        current_thread_id: ThreadId,
+        params: Stage1StartupClaimParams<'_>,
+    ) -> Result<Vec<Stage1StartupClaim>> {
+        if params.scan_limit == 0 || params.max_claimed == 0 {
+            return Ok(Vec::new());
+        }
+        let now = Utc::now();
+        let max_age_cutoff = (now - Duration::days(params.max_age_days.max(0))).timestamp_millis();
+        let idle_cutoff =
+            (now - Duration::hours(params.min_rollout_idle_hours.max(0))).timestamp_millis();
+
+        let mut candidates: Vec<StartupCandidate> = Vec::new();
+        for record in self.thread_candidate_records().await? {
+            let Some(thread_id) = string_field(&record, "thread_id")
+                .and_then(|value| ThreadId::from_string(&value).ok())
+            else {
+                continue;
+            };
+            if thread_id == current_thread_id || record.metadata.contains_key("archived_at") {
+                continue;
+            }
+            let Some(updated_at) = string_field(&record, "updated_at")
+                .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
+            else {
+                continue;
+            };
+            let updated_at_ms = updated_at.timestamp_millis();
+            if updated_at_ms < max_age_cutoff || updated_at_ms > idle_cutoff {
+                continue;
+            }
+            let Some(document) = record.document.as_deref() else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(document) else {
+                continue;
+            };
+            match parsed.pointer("/metadata/memory_mode") {
+                None => {}
+                Some(mode) if mode.as_str() == Some("enabled") => {}
+                Some(_) => continue,
+            }
+            if !params.allowed_sources.is_empty() {
+                let allowed = parsed
+                    .get("source")
+                    .and_then(|source| serde_json::from_value::<SessionSource>(source.clone()).ok())
+                    .and_then(|source| session_source_label(&source))
+                    .is_some_and(|source| {
+                        params
+                            .allowed_sources
+                            .iter()
+                            .any(|allowed_source| allowed_source == &source)
+                    });
+                if !allowed {
+                    continue;
+                }
+            }
+            candidates.push(StartupCandidate {
+                thread_id,
+                updated_at_ms,
+                source_updated_at: updated_at.timestamp(),
+            });
+        }
+        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.updated_at_ms));
+        candidates.truncate(params.scan_limit);
+
+        let mut claimed = Vec::new();
+        for candidate in candidates {
+            if claimed.len() >= params.max_claimed {
+                break;
+            }
+            if !self
+                .stage1_source_needs_update(candidate.thread_id, candidate.source_updated_at)
+                .await?
+            {
+                continue;
+            }
+            if let Stage1JobClaimOutcome::Claimed { ownership_token } = self
+                .try_claim_stage1_job(
+                    candidate.thread_id,
+                    current_thread_id,
+                    candidate.source_updated_at,
+                    params.lease_seconds,
+                    params.max_claimed,
+                )
+                .await?
+            {
+                claimed.push(Stage1StartupClaim {
+                    thread_id: candidate.thread_id,
+                    source_updated_at: candidate.source_updated_at,
+                    ownership_token,
+                });
+            }
+        }
+        Ok(claimed)
+    }
+
+    /// Prunes stale stage-1 outputs while preserving the phase-2 baseline
+    /// selection: only unselected rows are considered, recency is
+    /// `COALESCE(last_usage, source_updated_at)`, rows older than
+    /// `max_unused_days` are pruned stalest-first (recency, then
+    /// `source_updated_at`, then thread id), at most `limit` rows.
+    pub async fn prune_stage1_outputs_for_retention(
+        &self,
+        max_unused_days: i64,
+        limit: usize,
+    ) -> Result<usize> {
+        if limit == 0 {
+            return Ok(0);
+        }
+        let _guard = self.operation_lock.lock().await;
+        let cutoff = (Utc::now() - Duration::days(max_unused_days.max(0))).timestamp();
+        let mut stale: Vec<(i64, i64, String, GraphRecord)> = Vec::new();
+        for record in self.phase2_output_records().await? {
+            let selected = record
+                .metadata
+                .get("selected_for_phase2")
+                .and_then(Value::as_bool)
+                == Some(true)
+                || record
+                    .metadata
+                    .contains_key("selected_for_phase2_source_updated_at");
+            if selected {
+                continue;
+            }
+            let Some(source_updated_at) = integer_field(&record, "source_updated_at") else {
+                continue;
+            };
+            let recency = integer_field(&record, "last_usage").unwrap_or(source_updated_at);
+            if recency >= cutoff {
+                continue;
+            }
+            let thread_key = string_field(&record, "thread_id").unwrap_or_default();
+            stale.push((recency, source_updated_at, thread_key, record));
+        }
+        stale.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then(left.1.cmp(&right.1))
+                .then(left.2.cmp(&right.2))
+        });
+        stale.truncate(limit);
+        let mut mutations = Vec::new();
+        for (_, _, _, mut record) in stale {
+            record
+                .metadata
+                .insert("lifecycle_status".to_owned(), json!("tombstoned"));
+            mutations.push(mutation(&self.scope(), "node", "TOMBSTONE", record));
+        }
+        let pruned = mutations.len();
+        if mutations.is_empty() {
+            return Ok(pruned);
+        }
+        self.apply(mutations).await?;
+        Ok(pruned)
+    }
+
+    async fn thread_candidate_records(&self) -> Result<Vec<GraphRecord>> {
+        Ok(
+            read_records(self.store.as_ref(), &self.scope(), NODES_TABLE, None)
+                .await?
+                .into_iter()
+                .filter(|record| {
+                    !is_tombstoned(record)
+                        && record.metadata.get("codex_kind").and_then(Value::as_str)
+                            == Some(crate::thread_store::THREAD_KIND)
+                })
+                .collect(),
+        )
+    }
+
+    async fn stage1_source_needs_update(
+        &self,
+        thread_id: ThreadId,
+        source_updated_at: i64,
+    ) -> Result<bool> {
+        if let Some(output) = self.read_output(thread_id).await?
+            && output_from_record(&output)?.source_updated_at >= source_updated_at
+        {
+            return Ok(false);
+        }
+        if let Some(job) = self.read_job(thread_id).await? {
+            let job = job_from_record(&job);
+            if job
+                .last_success_watermark
+                .is_some_and(|watermark| watermark >= source_updated_at)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 fn job_record_id(thread_id: ThreadId) -> String {
     format!("{JOB_RECORD_PREFIX}{thread_id}")
 }
@@ -459,7 +739,30 @@ fn output_from_record(record: &GraphRecord) -> Result<Stage1OutputRecord> {
             .get("generated_at")
             .and_then(Value::as_i64)
             .context("stage-1 output record is missing generated_at")?,
+        usage_count: record
+            .metadata
+            .get("usage_count")
+            .and_then(Value::as_i64)
+            .unwrap_or(0),
+        last_usage: integer_field(record, "last_usage"),
     })
+}
+
+struct StartupCandidate {
+    thread_id: ThreadId,
+    updated_at_ms: i64,
+    source_updated_at: i64,
+}
+
+fn session_source_label(source: &SessionSource) -> Option<String> {
+    match source {
+        SessionSource::Cli => Some("cli".to_owned()),
+        SessionSource::VSCode => Some("vscode".to_owned()),
+        SessionSource::Exec => Some("exec".to_owned()),
+        SessionSource::Mcp => Some("mcp".to_owned()),
+        SessionSource::Custom(value) => Some(value.clone()),
+        SessionSource::Internal(_) | SessionSource::SubAgent(_) | SessionSource::Unknown => None,
+    }
 }
 
 fn string_field(record: &GraphRecord, key: &str) -> Option<String> {
