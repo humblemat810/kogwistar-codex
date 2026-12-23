@@ -18,6 +18,7 @@ mod history_projection;
 mod llm_wiki_client;
 mod log_store;
 mod memory_jobs;
+mod memory_phase2_worker;
 mod memory_pipeline;
 mod model_id_store;
 mod original_history;
@@ -53,6 +54,10 @@ pub use log_store::{
 pub use memory_jobs::{
     KogwistarMemoryJobs, Phase2JobRecord, Stage1JobRecord, Stage1OutputRecord, Stage1StartupClaim,
     Stage1StartupClaimParams,
+};
+pub use memory_phase2_worker::{
+    Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome, Phase2Worker,
+    Phase2WorkerParams, Phase2Workspace,
 };
 pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryAccessGate, MemoryPipelineError};
 pub use model_id_store::KogwistarSessionModelIdStore;

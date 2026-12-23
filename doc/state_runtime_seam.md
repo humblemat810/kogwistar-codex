@@ -80,6 +80,16 @@ modified to hide this constraint.
   while this seam carries the polluted marker as thread-record metadata
   because `ThreadMetadataPatch` has no memory-mode field; and marking an
   already-polluted thread is a no-op instead of re-enqueueing consolidation.
+- Run the stage-2 consolidation worker orchestration: one attempt claims the
+  singleton job, prepares and syncs the workspace, writes the diff, runs the
+  consolidation agent under a lease heartbeat, validates artifacts, confirms
+  ownership before resetting the baseline, and finalizes the job with the
+  vendor failure labels including the unowned-row recovery fallback. Losing
+  ownership keeps the lease until expiry instead of failing the row. Two
+  deliberate seam deviations: the workspace and agent are injected traits
+  instead of the vendor's on-disk git baseline and spawned `codex_core`
+  thread, and one call runs a single attempt instead of the vendor's
+  background interval loop.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -95,9 +105,13 @@ missing checkpoint therefore does not become a second source of truth.
 
 ## Remaining Work
 
+- The stage-2 consolidation worker orchestration is available as
+  `Phase2Worker::run_once` with injected `Phase2Workspace` and
+  `Phase2AgentRunner` traits instead of the vendor's on-disk git baseline and
+  spawned `codex_core` thread, and as a single attempt instead of the
+  vendor's background `tokio::spawn` interval loop; the real spawn loop and
+  workspace implementation belong to the in-process consumer slice.
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
-  for this seam: the stage-2 consolidation worker orchestration (workspace
-  lock, git baseline, and agent spawn around the now-complete job lifecycle
-  and data surfaces), and recovery helpers.
+  for this seam: recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
   real turn, rather than direct contract tests of the facade surfaces.
