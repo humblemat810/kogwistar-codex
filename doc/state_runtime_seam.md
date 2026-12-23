@@ -80,6 +80,18 @@ modified to hide this constraint.
    extraction errors are propagated into the job failure record instead of
    being swallowed; the rate-limit guard and metrics reporting belong to the
    in-process consumer slice.
+ - Orchestrate the startup memory pipeline in the vendor's order: skip
+   ineligible sessions, prune stale stage-1 outputs before the quota check,
+   consult the injected `RateLimitGuard` (errors fail open, mirroring the
+   vendor `unwrap_or(true)`), then run one stage-1 extraction batch and one
+   stage-2 consolidation attempt. `spawn` provides the vendor
+   `start_memories_startup_task` background entry point and returns the outcome
+   so the consumer can report failures. Three deliberate seam deviations: the
+   gate flags (ephemeral, memory tool, non-root agent) are injected values
+   instead of being read from `Config` and the provider auth context; the
+   vendor's dual-write memory-version loop and on-disk layout seeding are
+   omitted because the workspace is an injected trait; and the vendor's metrics
+   counters are returned as outcome counts instead of emitted.
 - Run the stage-2 pipeline data surfaces: phase-2 input selection ranks
   non-empty outputs of memory-enabled threads by usage count then in-window
   recency and returns the top rows thread-id ascending, the global stage-1
@@ -126,6 +138,10 @@ missing checkpoint therefore does not become a second source of truth.
   The stage-1 extraction worker (`Phase1Worker::run_once`) is likewise a single
   attempt without the vendor's startup spawn loop, rate-limit guard, or
   metrics reporting; those also belong to the in-process consumer slice.
+  The startup pipeline orchestrator (`MemoryStartupPipeline::run_once`/`spawn`)
+  now supplies that ordering, guard, and entry point, but the facade-level
+  `StateRuntime` call boundary, real extractor/agent implementations, and
+  binary-level consumer wiring remain open.
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
   for this seam: recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a

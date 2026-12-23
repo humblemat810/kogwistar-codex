@@ -21,6 +21,7 @@ mod memory_jobs;
 mod memory_phase1_worker;
 mod memory_phase2_worker;
 mod memory_pipeline;
+mod memory_startup_pipeline;
 mod model_id_store;
 mod original_history;
 mod project_store;
@@ -64,6 +65,9 @@ pub use memory_phase2_worker::{
     Phase2WorkerParams, Phase2Workspace,
 };
 pub use memory_pipeline::{KogwistarMemoryPipeline, MemoryAccessGate, MemoryPipelineError};
+pub use memory_startup_pipeline::{
+    MemoryStartupOutcome, MemoryStartupParams, MemoryStartupPipeline, RateLimitGuard,
+};
 pub use model_id_store::KogwistarSessionModelIdStore;
 pub use project_store::KogwistarProjectStore;
 pub use queue_store::KogwistarQueueStore;
