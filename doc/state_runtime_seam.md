@@ -68,6 +68,18 @@ modified to hide this constraint.
   that preserves selection-flagged and fresh rows. The startup claim result is
   a deliberate seam deviation: it returns thread id, source update time, and an
   ownership token instead of the vendor's full `ThreadMetadata`.
+- Run the stage-2 pipeline data surfaces: phase-2 input selection ranks
+  non-empty outputs of memory-enabled threads by usage count then in-window
+  recency and returns the top rows thread-id ascending, the global stage-1
+  output listing returns the newest non-empty outputs without the
+  unused-window filter, polluted memory-mode marking flips the thread mode
+  and re-enqueues consolidation when the output was in the last phase-2
+  baseline, and memory clear tombstones every stage-1 output and both job
+  pipelines while thread records survive. Two deliberate seam deviations: the
+  vendor stores enabled, disabled, and polluted modes in the thread row,
+  while this seam carries the polluted marker as thread-record metadata
+  because `ThreadMetadataPatch` has no memory-mode field; and marking an
+  already-polluted thread is a no-op instead of re-enqueueing consolidation.
 
 Each mutation appends a canonical `EntityEvent` and advances a named projection
 checkpoint through compare-and-swap. Recovery reads the checkpoint, replays only
@@ -84,7 +96,8 @@ missing checkpoint therefore does not become a second source of truth.
 ## Remaining Work
 
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
-  for this seam: the memories stage-2 global consolidation job pipeline,
-  and recovery helpers.
+  for this seam: the stage-2 consolidation worker orchestration (workspace
+  lock, git baseline, and agent spawn around the now-complete job lifecycle
+  and data surfaces), and recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a
   real turn, rather than direct contract tests of the facade surfaces.

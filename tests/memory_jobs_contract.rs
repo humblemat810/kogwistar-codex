@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::{SessionSource, ThreadMemoryMode};
 use codex_state::{Phase2JobClaimOutcome, Stage1JobClaimOutcome};
-use codex_thread_store::{ArchiveThreadParams, ThreadStore};
+use codex_thread_store::{ArchiveThreadParams, ReadThreadParams, ThreadStore};
 use kogwistar_codex::{
     KogwistarMemoryJobs, KogwistarThreadStore, Stage1JobRecord, Stage1StartupClaimParams,
 };
@@ -1131,4 +1131,369 @@ async fn memory_retention_pruning_preserves_selected_rows_and_respects_limit() {
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn memory_phase2_input_selection_ranks_usage_recency_and_filters_disabled_and_stale() {
+    let backend = backend();
+    let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    let worker = thread_id(1000);
+    let now = Utc::now().timestamp();
+    let day = 86_400;
+
+    // Rank order intentionally differs from thread_id order so the final
+    // thread_id-ASC sort is observable.
+    let rank_first = thread_id(1003);
+    let rank_second = thread_id(1001);
+    let rank_third = thread_id(1002);
+    let stale_unused = thread_id(1004);
+    let stale_cited = thread_id(1005);
+    let empty_content = thread_id(1006);
+    let disabled = thread_id(1007);
+
+    for thread in [
+        rank_first,
+        rank_second,
+        rank_third,
+        stale_unused,
+        stale_cited,
+        empty_content,
+    ] {
+        threads
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+    }
+    let mut disabled_params = create_thread_params(disabled);
+    disabled_params.metadata.memory_mode = ThreadMemoryMode::Disabled;
+    threads.create_thread(disabled_params).await.unwrap();
+
+    async fn seed(
+        jobs: &KogwistarMemoryJobs<InMemoryStore>,
+        thread: ThreadId,
+        worker: ThreadId,
+        source: i64,
+        raw: &str,
+        summary: &str,
+    ) {
+        let token = claim_token(jobs, thread, worker, source, 3600, 4).await;
+        assert!(
+            jobs.mark_stage1_job_succeeded(thread, &token, source, raw, summary, None)
+                .await
+                .unwrap()
+        );
+    }
+    seed(&jobs, rank_first, worker, now - 10 * day, "raw", "summary").await;
+    seed(&jobs, rank_second, worker, now - 20 * day, "raw", "summary").await;
+    seed(&jobs, rank_third, worker, now - day, "raw", "summary").await;
+    seed(
+        &jobs,
+        stale_unused,
+        worker,
+        now - 100 * day,
+        "raw",
+        "summary",
+    )
+    .await;
+    seed(&jobs, stale_cited, worker, now - day, "raw", "summary").await;
+    seed(&jobs, empty_content, worker, now - day, "", "").await;
+    seed(&jobs, disabled, worker, now - day, "raw", "summary").await;
+
+    async fn set_usage(
+        backend: &Arc<InMemoryStore>,
+        thread: ThreadId,
+        usage_count: i64,
+        last_usage: Option<i64>,
+    ) {
+        let mut record =
+            read_node_record(backend, &format!("codex.memory.stage1_output:{thread}")).await;
+        record
+            .metadata
+            .insert("usage_count".to_owned(), json!(usage_count));
+        match last_usage {
+            Some(value) => {
+                record
+                    .metadata
+                    .insert("last_usage".to_owned(), json!(value));
+            }
+            None => {
+                record.metadata.remove("last_usage");
+            }
+        }
+        backend
+            .apply_graph_mutations_atomic(vec![replace_mutation(record)])
+            .await
+            .unwrap();
+    }
+    set_usage(&backend, rank_first, 3, Some(now - 3600)).await;
+    set_usage(&backend, rank_second, 0, Some(now - 1800)).await;
+    set_usage(&backend, rank_third, 0, None).await;
+    set_usage(&backend, stale_cited, 1, Some(now - 100 * day)).await;
+
+    // Zero width short-circuits to an empty selection.
+    assert!(
+        jobs.get_phase2_input_selection(0, 30)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Ranking: usage_count DESC, then COALESCE(last_usage, source_updated_at)
+    // DESC. Disabled, stale, and empty-content rows are filtered out, and the
+    // survivors come back in thread_id ASC order.
+    let selection = jobs.get_phase2_input_selection(10, 30).await.unwrap();
+    let selected: Vec<ThreadId> = selection.iter().map(|output| output.thread_id).collect();
+    assert_eq!(selected, vec![rank_second, rank_third, rank_first]);
+    assert!(selection.iter().all(|output| output.raw_memory == "raw"));
+
+    // Top-N truncation keeps the top two ranked rows, still thread_id ASC.
+    let truncated = jobs.get_phase2_input_selection(2, 30).await.unwrap();
+    let truncated_ids: Vec<ThreadId> = truncated.iter().map(|output| output.thread_id).collect();
+    assert_eq!(truncated_ids, vec![rank_second, rank_first]);
+}
+
+#[tokio::test]
+async fn memory_stage1_outputs_for_global_lists_nonempty_enabled_threads_newest_first() {
+    let backend = backend();
+    let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    let worker = thread_id(1010);
+    let now = Utc::now().timestamp();
+    let hour = 3600;
+
+    let tie_high = thread_id(1012);
+    let tie_low = thread_id(1011);
+    let middle = thread_id(1013);
+    let oldest = thread_id(1014);
+    let disabled = thread_id(1015);
+    let empty_content = thread_id(1016);
+
+    for thread in [tie_high, tie_low, middle, oldest, empty_content] {
+        threads
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+    }
+    let mut disabled_params = create_thread_params(disabled);
+    disabled_params.metadata.memory_mode = ThreadMemoryMode::Disabled;
+    threads.create_thread(disabled_params).await.unwrap();
+
+    async fn seed(
+        jobs: &KogwistarMemoryJobs<InMemoryStore>,
+        thread: ThreadId,
+        worker: ThreadId,
+        source: i64,
+        raw: &str,
+        summary: &str,
+    ) {
+        let token = claim_token(jobs, thread, worker, source, 3600, 4).await;
+        assert!(
+            jobs.mark_stage1_job_succeeded(thread, &token, source, raw, summary, None)
+                .await
+                .unwrap()
+        );
+    }
+    seed(&jobs, tie_high, worker, now - hour, "raw", "summary").await;
+    seed(&jobs, tie_low, worker, now - hour, "raw", "summary").await;
+    seed(&jobs, middle, worker, now - 2 * hour, "raw", "summary").await;
+    seed(&jobs, oldest, worker, now - 3 * hour, "raw", "summary").await;
+    seed(&jobs, empty_content, worker, now - hour, "", "").await;
+    seed(&jobs, disabled, worker, now - hour, "raw", "summary").await;
+
+    // Zero width short-circuits to an empty listing.
+    assert!(
+        jobs.list_stage1_outputs_for_global(0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Newest source first; same-source rows break ties by thread_id DESC;
+    // disabled and empty-content rows are filtered out.
+    let listed = jobs.list_stage1_outputs_for_global(10).await.unwrap();
+    let listed_ids: Vec<ThreadId> = listed.iter().map(|output| output.thread_id).collect();
+    assert_eq!(listed_ids, vec![tie_high, tie_low, middle, oldest]);
+
+    // Top-N truncation keeps the two newest rows.
+    let truncated = jobs.list_stage1_outputs_for_global(2).await.unwrap();
+    let truncated_ids: Vec<ThreadId> = truncated.iter().map(|output| output.thread_id).collect();
+    assert_eq!(truncated_ids, vec![tie_high, tie_low]);
+}
+
+#[tokio::test]
+async fn memory_thread_polluted_marks_mode_and_enqueues_for_selected_baseline() {
+    let backend = backend();
+    let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    let worker = thread_id(1020);
+    let current = thread_id(1021);
+    let unselected = thread_id(1022);
+    let selected = thread_id(1023);
+    let control = thread_id(1024);
+    let now = Utc::now().timestamp();
+    let day = 86_400;
+
+    for thread in [current, unselected, selected] {
+        threads
+            .create_thread(create_thread_params(thread))
+            .await
+            .unwrap();
+    }
+
+    // The unselected thread has a fresh non-empty output that never entered a
+    // phase-2 baseline.
+    let token = claim_token(&jobs, unselected, worker, now - 3 * day, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(unselected, &token, now - 3 * day, "raw", "summary", None)
+            .await
+            .unwrap()
+    );
+
+    // Polluting an unselected thread flips the mode without enqueueing.
+    assert!(
+        jobs.mark_thread_memory_mode_polluted(unselected)
+            .await
+            .unwrap()
+    );
+    let record = read_node_record(&backend, &format!("codex.thread:{unselected}")).await;
+    assert_eq!(
+        record.metadata.get("memory_mode").and_then(Value::as_str),
+        Some("polluted")
+    );
+    assert!(jobs.get_phase2_job().await.unwrap().is_none());
+
+    // Marking an already-polluted thread is a no-op.
+    assert!(
+        !jobs
+            .mark_thread_memory_mode_polluted(unselected)
+            .await
+            .unwrap()
+    );
+
+    // The selected thread participates in the phase-2 baseline, so polluting
+    // it enqueues a consolidation job.
+    let token = claim_token(&jobs, selected, worker, now - 2 * day, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(selected, &token, now - 2 * day, "raw", "summary", None)
+            .await
+            .unwrap()
+    );
+    let mut record =
+        read_node_record(&backend, &format!("codex.memory.stage1_output:{selected}")).await;
+    record
+        .metadata
+        .insert("selected_for_phase2".to_owned(), json!(true));
+    record.metadata.insert(
+        "selected_for_phase2_source_updated_at".to_owned(),
+        json!(now - 2 * day),
+    );
+    backend
+        .apply_graph_mutations_atomic(vec![replace_mutation(record)])
+        .await
+        .unwrap();
+
+    assert!(
+        jobs.mark_thread_memory_mode_polluted(selected)
+            .await
+            .unwrap()
+    );
+    let phase2 = jobs
+        .get_phase2_job()
+        .await
+        .unwrap()
+        .expect("phase-2 job must be enqueued");
+    assert!(phase2.input_watermark.is_some());
+
+    // A clean enabled thread with a fresh output is still selectable.
+    threads
+        .create_thread(create_thread_params(control))
+        .await
+        .unwrap();
+    let token = claim_token(&jobs, control, worker, now - day, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(control, &token, now - day, "raw", "summary", None)
+            .await
+            .unwrap()
+    );
+
+    // Polluted threads drop out of the enabled-thread filters even though
+    // their outputs are fresh and non-empty.
+    let selection = jobs.get_phase2_input_selection(10, 30).await.unwrap();
+    assert!(
+        !selection
+            .iter()
+            .any(|output| output.thread_id == unselected)
+    );
+    assert!(!selection.iter().any(|output| output.thread_id == selected));
+    assert!(selection.iter().any(|output| output.thread_id == control));
+    let listed = jobs.list_stage1_outputs_for_global(10).await.unwrap();
+    assert!(!listed.iter().any(|output| output.thread_id == unselected));
+
+    // A polluted thread whose source is newer than its output is no longer a
+    // startup-claim candidate.
+    rewind_thread_updated_at(&backend, unselected, Utc::now() - Duration::hours(2)).await;
+    let claims = jobs
+        .claim_stage1_jobs_for_startup(
+            current,
+            Stage1StartupClaimParams {
+                scan_limit: 10,
+                max_claimed: 5,
+                max_age_days: 30,
+                min_rollout_idle_hours: 1,
+                allowed_sources: &[],
+                lease_seconds: 3600,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!claims.iter().any(|claim| claim.thread_id == unselected));
+}
+
+#[tokio::test]
+async fn memory_clear_removes_stage1_outputs_and_both_job_pipelines() {
+    let backend = backend();
+    let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
+    let threads = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    let thread = thread_id(1030);
+    let worker = thread_id(1031);
+
+    threads
+        .create_thread(create_thread_params(thread))
+        .await
+        .unwrap();
+    let token = claim_token(&jobs, thread, worker, 100, 3600, 4).await;
+    assert!(
+        jobs.mark_stage1_job_succeeded(thread, &token, 100, "raw", "summary", None)
+            .await
+            .unwrap()
+    );
+    jobs.enqueue_global_consolidation(5).await.unwrap();
+    assert!(matches!(
+        jobs.try_claim_global_phase2_job(worker, 3600)
+            .await
+            .unwrap(),
+        Phase2JobClaimOutcome::Claimed { .. }
+    ));
+    assert!(jobs.get_stage1_job(thread).await.unwrap().is_some());
+    assert!(jobs.get_stage1_output(thread).await.unwrap().is_some());
+    assert!(jobs.get_phase2_job().await.unwrap().is_some());
+
+    // Clear removes every stage-1 output and both job pipelines, and is
+    // idempotent.
+    jobs.clear_memory_data().await.unwrap();
+    assert!(jobs.get_stage1_job(thread).await.unwrap().is_none());
+    assert!(jobs.get_stage1_output(thread).await.unwrap().is_none());
+    assert!(jobs.get_phase2_job().await.unwrap().is_none());
+    jobs.clear_memory_data().await.unwrap();
+
+    // Thread state is not memory state: the thread record survives.
+    threads
+        .read_thread(ReadThreadParams {
+            thread_id: thread,
+            include_archived: false,
+            include_history: false,
+        })
+        .await
+        .unwrap();
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -28,7 +29,9 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 /// serialization seam. The global phase-2 consolidation singleton mirrors the
 /// vendor claim, heartbeat, and finish lifecycle including cooldown and
 /// selection-flag rewriting. Startup claims, output usage recording, and
-/// retention pruning mirror the vendor scan, usage, and prune SQL.
+/// retention pruning mirror the vendor scan, usage, and prune SQL. The
+/// phase-2 input selection, global output listing, pollution marking, and
+/// memory clear mirror the vendor stage-2 data surfaces.
 pub struct KogwistarMemoryJobs<S> {
     store: Arc<S>,
     workspace_id: String,
@@ -490,18 +493,16 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
             if updated_at_ms < max_age_cutoff || updated_at_ms > idle_cutoff {
                 continue;
             }
-            let Some(document) = record.document.as_deref() else {
+            if !thread_memory_enabled_from_record(&record) {
                 continue;
-            };
-            let Ok(parsed) = serde_json::from_str::<Value>(document) else {
-                continue;
-            };
-            match parsed.pointer("/metadata/memory_mode") {
-                None => {}
-                Some(mode) if mode.as_str() == Some("enabled") => {}
-                Some(_) => continue,
             }
             if !params.allowed_sources.is_empty() {
+                let Some(document) = record.document.as_deref() else {
+                    continue;
+                };
+                let Ok(parsed) = serde_json::from_str::<Value>(document) else {
+                    continue;
+                };
                 let allowed = parsed
                     .get("source")
                     .and_then(|source| serde_json::from_value::<SessionSource>(source.clone()).ok())
@@ -614,6 +615,200 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
         }
         self.apply(mutations).await?;
         Ok(pruned)
+    }
+
+    /// Mirrors the vendor `get_phase2_input_selection`: ranks non-empty
+    /// stage-1 outputs of memory-enabled threads by usage count, then by
+    /// recency inside the unused window, and returns the top `limit` rows in
+    /// thread_id ASC order. A row is fresh when its `last_usage` citation is
+    /// inside the window or, when never cited, when its `source_updated_at`
+    /// is inside the window.
+    pub async fn get_phase2_input_selection(
+        &self,
+        limit: usize,
+        max_unused_days: i64,
+    ) -> Result<Vec<Stage1OutputRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let _guard = self.operation_lock.lock().await;
+        let cutoff = (Utc::now() - Duration::days(max_unused_days.max(0))).timestamp();
+        let threads = self.thread_records_by_id().await?;
+        let mut ranked: Vec<RankedStage1Output> = Vec::new();
+        for record in self.phase2_output_records().await? {
+            if !stage1_output_has_content(&record) {
+                continue;
+            }
+            let Some(source_updated_at) = integer_field(&record, "source_updated_at") else {
+                continue;
+            };
+            let recency = match integer_field(&record, "last_usage") {
+                Some(value) if value >= cutoff => Some(value),
+                None if source_updated_at >= cutoff => Some(source_updated_at),
+                _ => None,
+            };
+            let Some(recency) = recency else {
+                continue;
+            };
+            let thread_key = string_field(&record, "thread_id").unwrap_or_default();
+            let Some(thread_record) = threads.get(&thread_key) else {
+                continue;
+            };
+            if !thread_memory_enabled_from_record(thread_record) {
+                continue;
+            }
+            ranked.push(RankedStage1Output {
+                usage_count: integer_field(&record, "usage_count").unwrap_or(0),
+                recency,
+                source_updated_at,
+                thread_key,
+                record,
+            });
+        }
+        ranked.sort_by_key(|entry| {
+            (
+                std::cmp::Reverse(entry.usage_count),
+                std::cmp::Reverse(entry.recency),
+                std::cmp::Reverse(entry.source_updated_at),
+                std::cmp::Reverse(entry.thread_key.clone()),
+            )
+        });
+        ranked.truncate(limit);
+        let mut selected: Vec<Stage1OutputRecord> = Vec::with_capacity(ranked.len());
+        for entry in ranked {
+            selected.push(output_from_record(&entry.record)?);
+        }
+        selected.sort_by_key(|output| output.thread_id.to_string());
+        Ok(selected)
+    }
+
+    /// Mirrors the vendor `list_stage1_outputs_for_global`: lists non-empty
+    /// stage-1 outputs of memory-enabled threads, newest `source_updated_at`
+    /// first with thread_id DESC tie-breaks, truncated to `limit`. Unlike the
+    /// phase-2 selection, no unused-window filter applies.
+    pub async fn list_stage1_outputs_for_global(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<Stage1OutputRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let _guard = self.operation_lock.lock().await;
+        let threads = self.thread_records_by_id().await?;
+        let mut listed: Vec<(i64, String, GraphRecord)> = Vec::new();
+        for record in self.phase2_output_records().await? {
+            if !stage1_output_has_content(&record) {
+                continue;
+            }
+            let Some(source_updated_at) = integer_field(&record, "source_updated_at") else {
+                continue;
+            };
+            let thread_key = string_field(&record, "thread_id").unwrap_or_default();
+            let Some(thread_record) = threads.get(&thread_key) else {
+                continue;
+            };
+            if !thread_memory_enabled_from_record(thread_record) {
+                continue;
+            }
+            listed.push((source_updated_at, thread_key, record));
+        }
+        listed.sort_by_key(|entry| {
+            (
+                std::cmp::Reverse(entry.0),
+                std::cmp::Reverse(entry.1.clone()),
+            )
+        });
+        listed.truncate(limit);
+        let mut outputs: Vec<Stage1OutputRecord> = Vec::with_capacity(listed.len());
+        for (_, _, record) in listed {
+            outputs.push(output_from_record(&record)?);
+        }
+        Ok(outputs)
+    }
+
+    /// Mirrors the vendor `mark_thread_memory_mode_polluted`: flips the
+    /// thread memory mode to `polluted` and enqueues global consolidation
+    /// when the thread output participated in the last phase-2 baseline. The
+    /// vendor keeps all three modes in the thread row; this seam carries the
+    /// polluted marker as thread-record metadata because
+    /// `ThreadMetadataPatch` has no memory-mode field. Marking an
+    /// already-polluted thread is a no-op. The consolidation enqueue runs
+    /// under the already-held operation lock, so it uses the lock-free inner
+    /// variant; the lock is not reentrant.
+    pub async fn mark_thread_memory_mode_polluted(&self, thread_id: ThreadId) -> Result<bool> {
+        let _guard = self.operation_lock.lock().await;
+        let Some(mut record) = self.read_thread_record(thread_id).await? else {
+            return Ok(false);
+        };
+        if record.metadata.get("memory_mode").and_then(Value::as_str) == Some("polluted") {
+            return Ok(false);
+        }
+        let selected = self.read_output(thread_id).await?.is_some_and(|output| {
+            output
+                .metadata
+                .get("selected_for_phase2")
+                .and_then(Value::as_bool)
+                == Some(true)
+        });
+        record
+            .metadata
+            .insert("memory_mode".to_owned(), json!("polluted"));
+        self.apply(vec![mutation(&self.scope(), "node", "REPLACE", record)])
+            .await?;
+        if selected {
+            self.enqueue_global_consolidation_inner(Utc::now().timestamp())
+                .await?;
+        }
+        Ok(true)
+    }
+
+    /// Mirrors the vendor `clear_memory_data`: tombstones every stage-1
+    /// output and both memory job pipelines (stage-1 rows and the global
+    /// phase-2 singleton) in one batch. Thread records and history survive
+    /// because memory state is not thread state. Idempotent.
+    pub async fn clear_memory_data(&self) -> Result<()> {
+        let _guard = self.operation_lock.lock().await;
+        let records = read_records(self.store.as_ref(), &self.scope(), NODES_TABLE, None).await?;
+        let mut mutations = Vec::new();
+        for mut record in records {
+            let kind = record
+                .metadata
+                .get("codex_kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if is_tombstoned(&record) || (kind != JOB_RECORD_KIND && kind != OUTPUT_RECORD_KIND) {
+                continue;
+            }
+            record
+                .metadata
+                .insert("lifecycle_status".to_owned(), json!("tombstoned"));
+            mutations.push(mutation(&self.scope(), "node", "TOMBSTONE", record));
+        }
+        if mutations.is_empty() {
+            return Ok(());
+        }
+        self.apply(mutations).await
+    }
+
+    async fn thread_records_by_id(&self) -> Result<HashMap<String, GraphRecord>> {
+        let mut threads: HashMap<String, GraphRecord> = HashMap::new();
+        for record in self.thread_candidate_records().await? {
+            if let Some(thread_key) = string_field(&record, "thread_id") {
+                threads.insert(thread_key, record);
+            }
+        }
+        Ok(threads)
+    }
+
+    async fn read_thread_record(&self, thread_id: ThreadId) -> Result<Option<GraphRecord>> {
+        let records = read_records(
+            self.store.as_ref(),
+            &self.scope(),
+            NODES_TABLE,
+            Some(vec![crate::thread_store::thread_record_id(thread_id)]),
+        )
+        .await?;
+        Ok(records.into_iter().find(|record| !is_tombstoned(record)))
     }
 
     async fn thread_candidate_records(&self) -> Result<Vec<GraphRecord>> {
@@ -754,6 +949,14 @@ struct StartupCandidate {
     source_updated_at: i64,
 }
 
+struct RankedStage1Output {
+    usage_count: i64,
+    recency: i64,
+    source_updated_at: i64,
+    thread_key: String,
+    record: GraphRecord,
+}
+
 fn session_source_label(source: &SessionSource) -> Option<String> {
     match source {
         SessionSource::Cli => Some("cli".to_owned()),
@@ -763,6 +966,32 @@ fn session_source_label(source: &SessionSource) -> Option<String> {
         SessionSource::Custom(value) => Some(value.clone()),
         SessionSource::Internal(_) | SessionSource::SubAgent(_) | SessionSource::Unknown => None,
     }
+}
+
+fn thread_memory_enabled_from_record(record: &GraphRecord) -> bool {
+    if record.metadata.get("memory_mode").and_then(Value::as_str) == Some("polluted") {
+        return false;
+    }
+    let Some(document) = record.document.as_deref() else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(document) else {
+        return false;
+    };
+    match parsed.pointer("/metadata/memory_mode") {
+        None => true,
+        Some(mode) => mode.as_str() == Some("enabled"),
+    }
+}
+
+fn stage1_output_has_content(record: &GraphRecord) -> bool {
+    ["raw_memory", "rollout_summary"].iter().any(|key| {
+        record
+            .metadata
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
 }
 
 fn string_field(record: &GraphRecord, key: &str) -> Option<String> {
@@ -819,6 +1048,11 @@ impl<S: GraphMutationStore + 'static> KogwistarMemoryJobs<S> {
     /// stale enqueue still requests work.
     pub async fn enqueue_global_consolidation(&self, input_watermark: i64) -> Result<()> {
         let _guard = self.operation_lock.lock().await;
+        self.enqueue_global_consolidation_inner(input_watermark)
+            .await
+    }
+
+    async fn enqueue_global_consolidation_inner(&self, input_watermark: i64) -> Result<()> {
         let Some(mut record) = self.read_phase2_record().await? else {
             let mut fresh = GraphRecord {
                 id: PHASE2_JOB_RECORD_ID.to_owned(),
