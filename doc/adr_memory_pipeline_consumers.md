@@ -1,0 +1,161 @@
+# ADR-002: In-Process Memory Pipeline Consumers
+
+## Status
+
+Proposed
+
+## Date
+
+2026-12-11
+
+## Scope
+
+This ADR designs the real in-process consumers for the Kogwistar memory
+startup pipeline: the stage-1 extractor, the stage-2 consolidation agent, the
+memory workspace, the rate-limit guard, and the binary-level wiring that spawns
+the pipeline. It does not own the `StateRuntime` call-boundary substitution
+(blocked, see Boundaries), the full Codex turn end-to-end (CODEX-08), or the
+Kogwistar Core/Agent/LLM-Wiki implementations, which live in their own
+repositories.
+
+It supersedes the injected fake surfaces used by the contract tests
+(`Stage1Extractor`, `Phase2AgentRunner`, `Phase2Workspace`, `RateLimitGuard`)
+for production use, while keeping those traits as the seam.
+
+## Reference Baselines
+
+- `doc/state_runtime_seam.md` — the implemented orchestration slices and the
+  `MemoryStartupPipeline::run_once`/`spawn` ordering.
+- `doc/adr_codex_kogwistar_replacement.md` (ADR-001) — substrate authority
+  boundaries.
+- `doc/core_write_through_experiment.md` — real Codex `ThreadManager` turn with
+  Kogwistar stores (write path, verified).
+- `doc/live_memory_experiment.md` — real Codex CLI to MCP to Kogwistar
+  retrieval (read path, verified).
+- Vendor baselines: `codex-rs/memories/write/src/phase1.rs` (`job::run`,
+  `sample`, empty-raw rule), `runtime.rs` (`provider()`,
+  `stage_one_request_context`, `spawn_consolidation_agent`),
+  `codex-rs/model-provider/src/provider.rs` (`ModelProvider`), and
+  `codex-rs/core/src/existing_call.rs` (`auth_provider_from_auth`).
+
+## Context
+
+The startup pipeline orchestration is complete and CI-verified: gate skip,
+prune-before-quota, fail-open rate-limit guard, one stage-1 batch, one stage-2
+attempt, and a `spawn` entry point. Every collaborator is currently an injected
+fake in contract tests. Production needs real collaborators:
+
+- The vendor stage-1 `sample` reads a rollout file (`rollout_path`, `cwd`,
+  `git_branch`), builds a `StageOneRequestContext`, and calls the model,
+  returning `StageOneOutput { raw_memory, rollout_summary, rollout_slug }`.
+- The vendor consolidation agent is heavyweight: `spawn_consolidation_agent`
+  starts a real internal Codex thread
+  (`SessionSource::Internal(MemoryConsolidation)`) through the `ThreadManager`
+  and runs a turn.
+- `ModelProvider` is a `Debug + Send + Sync` trait with
+  `memory_extraction_preferred_model()` and `memory_consolidation_preferred_model()`
+  hooks, and is built from auth via `auth_provider_from_auth`.
+- `StateRuntime`/`MemoryStore` are concrete structs, not traits (see Boundaries).
+
+Crucially, the real extractor and agent do **not** need the vendor `MemoryStore`:
+they read rollouts, call the `ModelProvider`, and persist through the existing
+`KogwistarMemoryJobs` surfaces (`mark_stage1_job_succeeded`,
+`mark_global_phase2_job_succeeded`, and the workspace diff). The blocked
+`StateRuntime` boundary therefore does not gate this work.
+
+## Decision
+
+Implement the following surfaces behind the existing seam traits, each bound to
+vendor or Kogwistar primitives:
+
+1. **`RolloutStage1Extractor` implements `Stage1Extractor`.** Reads the claimed
+   thread's rollout JSONL (via the `codex-rollout` dependency), builds the
+   stage-1 request, calls `ModelProvider` using
+   `memory_extraction_preferred_model()`, and parses the response into
+   `Stage1Extraction`. A malformed or unreadable rollout surfaces as an
+   extractor `Err` (the worker records the failure path); an empty
+   `rollout_summary` or `Some("")` raw memory flows into the worker's existing
+   no-output rule. No persistence inside the extractor; the worker owns that.
+2. **`ConsolidationAgentRunner` implements `Phase2AgentRunner`**, in two
+   bindings:
+   - **Lightweight (library default):** a direct `ModelProvider` call using
+     `memory_consolidation_preferred_model()` over the selected stage-1
+     outputs, writing consolidated memory into the workspace and returning
+     `Phase2AgentStatus::Completed`. This is testable provider-free and is the
+     bounded default.
+   - **Vendor-faithful (binary/E2E milestone):** spawn a real internal Codex
+     consolidation thread through the binary's `ThreadManager`, mirroring
+     `spawn_consolidation_agent`. This requires the binary's `ThreadManager` and
+     `Config`, so it lands with the binary wiring / CODEX-08 E2E, not the
+     library slice.
+3. **`GitMemoryWorkspace` implements `Phase2Workspace`.** A git baseline
+   repository for memories (`prepare`, `sync_inputs`, `write_diff`,
+   `validate_artifacts`, `reset_baseline`). Git access is kept behind a small
+   internal trait so orchestration tests keep the existing fake and the real
+   workspace is exercised by temp-repo integration tests.
+4. **`BackendRateLimitGuard` implements `RateLimitGuard`.** Calls the backend
+   rate-limit snapshot when a codex-backend auth context is present; returns
+   `Err` (fail-open through the orchestrator) otherwise or on backend error,
+   mirroring the vendor `unwrap_or(true)`.
+5. **Binary wiring.** `src/bin/kogwistar_codex.rs` constructs the four
+   collaborators from its `Config`/auth and the existing `KogwistarBackend`, and
+   spawns `MemoryStartupPipeline::spawn()` at startup when the memory feature is
+   enabled and the session is eligible. The pipeline's returned outcome is
+   logged (the vendor warns only; this seam reports).
+
+## Provider-Free Test Plan
+
+The implementation slice freezes its complete selector batch before coding
+(fixed-batch TDD); the candidate selectors below are proposed, not yet frozen:
+
+- A fake `ModelProvider` returning canned extraction/consolidation responses —
+  no network, no credentials.
+- Rollout fixture JSONL files in a temp directory.
+- A temp-directory git repository for `GitMemoryWorkspace` integration.
+
+Candidate selectors:
+
+- `rollout_extractor_reads_fixture_and_returns_extraction`
+- `rollout_extractor_malformed_rollout_fails_job`
+- `rollout_extractor_empty_summary_maps_to_no_output`
+- `consolidation_agent_fake_provider_writes_memory_and_completes`
+- `consolidation_agent_provider_error_fails_with_label`
+- `git_workspace_prepare_sync_diff_validate_reset_roundtrip`
+- `rate_limit_guard_fails_open_without_backend_auth`
+- `binary_startup_wires_pipeline_and_skips_when_gate_closed`
+
+The binary selector asserts wiring and gate-skip without invoking a model; the
+real-model end-to-end remains a separate CODEX-08 milestone.
+
+## Definition Of Done
+
+- Each surface implements its seam trait and passes its provider-free frozen
+  batch, `cargo clippy --all-targets -D warnings` clean, and the full Docker
+  gate (current 126-test batch plus the new selectors).
+- The binary spawns the pipeline at startup; the provider-free wiring test
+  passes.
+- Commit per milestone; watch CI after each push.
+
+## Boundaries And Blockers
+
+- **`StateRuntime`/`MemoryStore` call boundary is BLOCKED-upstream.** They are
+  concrete structs; the goal/memory tools and the vendor pipeline consume
+  `Arc<StateRuntime>`/`MemoryStore` directly, and `ThreadManager::new` exposes no
+  state parameter. Substituting `KogwistarStateFacade` requires a vendor
+  signature change or an upstream trait, which this read-only vendor mirror
+  cannot make. This mirrors the CODEX-12 (Windows PTY) blocker class. The
+  extractor/agent in this ADR are unaffected because they persist through
+  `KogwistarMemoryJobs`, not the vendor `MemoryStore`.
+- **Vendor-faithful consolidation agent** (thread spawn) depends on the binary's
+  `ThreadManager`/`Config` and lands with the binary/E2E milestone.
+- **Git workspace** test strategy: real git is exercised by temp-repo
+  integration tests; orchestration tests keep the injected fake.
+
+## Decision Summary
+
+Build real extractor/agent/workspace/guard collaborators behind the existing
+seam traits, bind them to `ModelProvider` and the Kogwistar stores, and wire
+them into the binary startup. Keep the `StateRuntime` call boundary
+BLOCKED-upstream and the vendor-faithful thread-spawning agent for the E2E
+milestone. Test provider-free first; freeze the selector batch before
+implementation.
