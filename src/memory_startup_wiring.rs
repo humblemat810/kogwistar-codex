@@ -19,7 +19,7 @@ use crate::memory_consolidation_agent::ConsolidationAgentRunner;
 use crate::memory_git_workspace::{GitMemoryWorkspace, SystemGitRunner};
 use crate::memory_jobs::KogwistarMemoryJobs;
 use crate::memory_phase1_worker::{Phase1Worker, Stage1WorkerParams};
-use crate::memory_phase2_worker::{Phase2Worker, Phase2WorkerParams};
+use crate::memory_phase2_worker::{Phase2AgentRunner, Phase2Worker, Phase2WorkerParams};
 use crate::memory_rate_limit::{BackendRateLimitGuard, BackendRateLimitSource};
 use crate::memory_rollout_extractor::{RolloutSource, RolloutStage1Extractor};
 use crate::memory_startup_pipeline::{MemoryStartupParams, MemoryStartupPipeline};
@@ -89,6 +89,7 @@ pub fn build_memory_startup_pipeline<S, C, R>(
     limits: MemoryStartupConsumerLimits,
     rate_limit_source: Option<Arc<dyn BackendRateLimitSource>>,
     min_rate_limit_percent: i64,
+    phase2_agent: Option<Arc<dyn Phase2AgentRunner>>,
 ) -> Arc<MemoryStartupPipeline<S>>
 where
     S: GraphMutationStore + 'static,
@@ -118,11 +119,13 @@ where
             allowed_sources: limits.stage1_allowed_sources.clone(),
         },
     );
-    let agent = ConsolidationAgentRunner::new(
-        completion,
-        models.consolidation.clone(),
-        memory_root.clone(),
-    );
+    let agent: Arc<dyn Phase2AgentRunner> = phase2_agent.unwrap_or_else(|| {
+        Arc::new(ConsolidationAgentRunner::new(
+            completion,
+            models.consolidation.clone(),
+            memory_root.clone(),
+        ))
+    });
     let workspace = Arc::new(GitMemoryWorkspace::new(
         memory_root,
         Arc::new(SystemGitRunner),
@@ -131,7 +134,7 @@ where
     let phase2 = Phase2Worker::new(
         jobs.clone(),
         workspace,
-        Arc::new(agent),
+        agent,
         Phase2WorkerParams {
             worker_id,
             lease_seconds: limits.stage2_lease_seconds,

@@ -22,7 +22,6 @@ use codex_core::{
     CodexThread, NewThread, StartIfIdleSubmission, StartThreadOptions, ThreadManager,
 };
 use codex_core_api::Config;
-use codex_memories_write::MemoryWorkspaceLock;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::{InternalSessionSource, SessionSource, ThreadSource};
 use codex_protocol::turn_input::{TurnInputRequest, TurnStartOptions};
@@ -104,7 +103,6 @@ pub struct ThreadManagerInternalConsolidationThreadRuntime {
     thread_manager: Arc<ThreadManager>,
     config: Config,
     consolidation_prompt_root: PathBuf,
-    workspace_lock: Arc<MemoryWorkspaceLock>,
 }
 
 impl ThreadManagerInternalConsolidationThreadRuntime {
@@ -115,20 +113,13 @@ impl ThreadManagerInternalConsolidationThreadRuntime {
         shutdown_timeout_secs: 10,
     };
 
-    pub fn new(
-        thread_manager: Arc<ThreadManager>,
-        config: Config,
-        memory_root: &Path,
-    ) -> Result<Self> {
+    pub fn new(thread_manager: Arc<ThreadManager>, config: Config, memory_root: &Path) -> Self {
         let memory_root = memory_root.to_path_buf();
-        Ok(Self {
+        Self {
             thread_manager,
             config,
-            consolidation_prompt_root: memory_root.clone(),
-            workspace_lock: Arc::new(MemoryWorkspaceLock::try_acquire(&memory_root).with_context(
-                || format!("acquire memory workspace lock {}", memory_root.display()),
-            )?),
-        })
+            consolidation_prompt_root: memory_root,
+        }
     }
 
     pub fn consolidation_prompt(memory_root: &Path) -> String {
@@ -197,13 +188,6 @@ impl InternalConsolidationThreadRuntime for ThreadManagerInternalConsolidationTh
             })
             .await
             .context("start internal memory consolidation thread")?;
-        let running_thread = Arc::clone(&thread);
-        let workspace_lock = Arc::clone(&self.workspace_lock);
-        tokio::spawn(async move {
-            running_thread.wait_until_terminated().await;
-            drop(workspace_lock);
-        });
-
         let submit_result = thread
             .start_turn_if_idle(
                 TurnInputRequest::user_input(vec![UserInput::Text {

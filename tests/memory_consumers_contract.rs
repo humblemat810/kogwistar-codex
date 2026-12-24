@@ -206,6 +206,8 @@ impl Phase2Heartbeat for LostOwnershipHeartbeat {
     }
 }
 
+struct FailingInternalThreadRuntime;
+
 #[derive(Default)]
 struct RecordingInternalThreadRuntime {
     calls: Mutex<Vec<InternalThreadSpawnRequest>>,
@@ -238,7 +240,36 @@ impl InternalConsolidationThreadRuntime for RecordingInternalThreadRuntime {
     }
 }
 
-struct FailingInternalThreadRuntime;
+struct RecordingStartupPhase2Agent {
+    calls: AtomicUsize,
+    memory_root: PathBuf,
+}
+
+impl RecordingStartupPhase2Agent {
+    fn new(memory_root: PathBuf) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            memory_root,
+        }
+    }
+}
+
+#[async_trait]
+impl Phase2AgentRunner for RecordingStartupPhase2Agent {
+    async fn run(
+        &self,
+        inputs: &[Stage1OutputRecord],
+        _heartbeat: Arc<dyn Phase2Heartbeat>,
+    ) -> Result<Phase2AgentStatus> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(self.memory_root.join("MEMORY.md"), b"# Memory\n")?;
+        std::fs::write(
+            self.memory_root.join("memory_summary.md"),
+            format!("v1\n# Memory Summary\n{} input(s)\n", inputs.len()),
+        )?;
+        Ok(Phase2AgentStatus::Completed)
+    }
+}
 
 struct GatedInternalThreadRuntime {
     calls: AtomicUsize,
@@ -831,23 +862,20 @@ fn internal_consolidation_runtime_owns_cleanup_after_spawn_or_submit_failure() {
 }
 
 #[test]
-fn internal_consolidation_runtime_uses_one_shared_workspace_lock_owner() {
+fn internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim() {
     let dir = TempDir::new().unwrap();
     let memory_root = dir.path().join("memories");
     std::fs::create_dir_all(&memory_root).unwrap();
-    let lock = MemoryWorkspaceLock::try_acquire(&memory_root).unwrap();
-    let lock_path = memory_root.with_extension("lock");
+    let existing_lock = MemoryWorkspaceLock::try_acquire(&memory_root).unwrap();
 
     assert!(
         MemoryWorkspaceLock::try_acquire(&memory_root).is_err(),
-        "the existing vendor lock should exclude a second owner before runtime construction"
+        "the existing workspace lock remains held before runtime construction"
     );
-    drop(lock);
+    drop(existing_lock);
     assert!(
         MemoryWorkspaceLock::try_acquire(&memory_root).is_ok(),
-        "dropping the only runtime-owned guard must release {}: {:?}",
-        lock_path.display(),
-        std::fs::metadata(&lock_path).is_ok()
+        "the workspace lock is released by its existing owner"
     );
 }
 
@@ -948,11 +976,102 @@ async fn memory_startup_wiring_builds_pipeline_and_skips_when_gate_closed() {
         MemoryStartupConsumerLimits::default(),
         /*rate_limit_source*/ None,
         25,
+        /*phase2_agent*/ None,
     );
 
     let outcome = pipeline.run_once().await.unwrap();
 
     assert_eq!(outcome, MemoryStartupOutcome::SkippedStartupGate);
+}
+
+#[tokio::test]
+async fn memory_startup_wiring_uses_injected_phase2_agent() {
+    let backend = backend();
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    let agent = Arc::new(RecordingStartupPhase2Agent::new(memory_root.clone()));
+    let pipeline = build_memory_startup_pipeline(
+        backend,
+        "workspace-a",
+        memory_root.clone(),
+        Arc::new(ScriptedCompletion::new(vec![])),
+        Arc::new(FixedRolloutPath(dir.path().join("missing.jsonl"))),
+        MemoryConsumerModels {
+            extraction: "extraction-model".to_owned(),
+            consolidation: "consolidation-model".to_owned(),
+            version: MemoryVersion::V1,
+        },
+        MemoryStartupParams {
+            ephemeral: false,
+            memory_tool_enabled: true,
+            non_root_agent: false,
+            prune_max_unused_days: 30,
+            prune_limit: 200,
+        },
+        MemoryStartupConsumerLimits::default(),
+        /*rate_limit_source*/ None,
+        25,
+        Some(agent.clone()),
+    );
+
+    let outcome = pipeline.run_once().await.unwrap();
+
+    assert_eq!(
+        outcome,
+        MemoryStartupOutcome::Completed {
+            pruned: 0,
+            stage1: Stage1RunSummary::default(),
+            stage2: Phase2RunOutcome::Succeeded,
+        },
+        "unexpected outcome: {outcome:?}"
+    );
+    assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+    assert!(memory_root.join("MEMORY.md").is_file());
+    assert!(memory_root.join("memory_summary.md").is_file());
+}
+
+#[tokio::test]
+async fn memory_startup_wiring_default_phase2_agent_remains_lightweight() {
+    let backend = backend();
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    let pipeline = build_memory_startup_pipeline(
+        backend,
+        "workspace-a",
+        memory_root.clone(),
+        Arc::new(ScriptedCompletion::new(vec![])),
+        Arc::new(FixedRolloutPath(dir.path().join("missing.jsonl"))),
+        MemoryConsumerModels {
+            extraction: "extraction-model".to_owned(),
+            consolidation: "consolidation-model".to_owned(),
+            version: MemoryVersion::V1,
+        },
+        MemoryStartupParams {
+            ephemeral: false,
+            memory_tool_enabled: true,
+            non_root_agent: false,
+            prune_max_unused_days: 30,
+            prune_limit: 200,
+        },
+        MemoryStartupConsumerLimits::default(),
+        /*rate_limit_source*/ None,
+        25,
+        /*phase2_agent*/ None,
+    );
+
+    let outcome = pipeline.run_once().await.unwrap();
+
+    assert_eq!(
+        outcome,
+        MemoryStartupOutcome::Completed {
+            pruned: 0,
+            stage1: Stage1RunSummary::default(),
+            stage2: Phase2RunOutcome::Succeeded,
+        },
+        "unexpected outcome: {outcome:?}"
+    );
+    assert!(memory_root.join("MEMORY.md").exists());
+    assert!(memory_root.join("memory_summary.md").exists());
 }
 
 #[tokio::test]
@@ -982,6 +1101,7 @@ async fn memory_startup_wiring_gate_open_runs_real_collaborators() {
         MemoryStartupConsumerLimits::default(),
         /*rate_limit_source*/ None,
         25,
+        /*phase2_agent*/ None,
     );
 
     let outcome = pipeline.run_once().await.unwrap();

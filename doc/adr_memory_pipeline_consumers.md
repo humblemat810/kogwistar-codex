@@ -204,21 +204,20 @@ The following runtime slice replaces the placeholder-only lifecycle check with
 `codex_memories_write::build_consolidation_prompt`, starts a thread with
 `SessionSource::Internal(InternalSessionSource::MemoryConsolidation)` and
 `ThreadSource::MemoryConsolidation`, submits the vendor prompt with the
-`memory_consolidation` turn trigger, and keeps one `MemoryWorkspaceLock` owned by
-the runtime. The spawned cleanup task only clones that existing `Arc`; it does
-not acquire a second lock. The guard is released after the thread terminates,
-while startup failures shut the started thread down before removing it.
+`memory_consolidation` turn trigger, and shuts a started thread down before
+removing it if spawn or submit fails. It does not acquire a workspace lock during
+runtime construction.
 
 The frozen provider-free runtime batch now has four selectors in
 `tests/memory_consumers_contract.rs`: vendor source/prompt identity, the
 vendor prompt builder for the requested root, cleanup after spawn or submit
-failure, and shared workspace-lock exclusion/release. The RED baseline failed
-with `E0432` because the concrete runtime type did not exist. Under Docker
-`rust:1.97.1-bookworm` on `codex-test-net`, the focused batch passed 4/4 and the
-full consumer file passed 22/22. This remains a library-runtime slice: the
-binary still invokes `run_memory_startup_pipeline` before constructing its
-`ThreadManager`, so wiring the concrete runtime into that startup path and
-proving a real internal-consolidation turn end to end are still open.
+failure, and shared workspace-lock exclusion/release. The lock selector was later
+corrected to
+`internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim`
+after reviewing the phase-2 worker's existing ownership and cleanup contract. The
+RED baseline failed with `E0432` because the concrete runtime type did not exist.
+Under Docker `rust:1.97.1-bookworm` on `codex-test-net`, the focused batch passed
+4/4 and the full consumer file passed 22/22.
 
 The CODEX-08 completion-ordering slice freezes two provider-free selectors in
 `tests/memory_consumers_contract.rs`:
@@ -236,6 +235,27 @@ test phase: linking an unrelated test binary failed with `ld terminated with
 signal 7 [Bus error]`, and the subsequent rerun could not create its container
 root because the Docker filesystem was full. The changed memory-consumer and
 phase-2 contracts were re-verified as above.
+
+The CODEX-08 concrete binary-selection slice freezes three provider-free
+selectors before wiring changes:
+`memory_startup_wiring_uses_injected_phase2_agent`,
+`memory_startup_wiring_default_phase2_agent_remains_lightweight`, and
+`internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim`.
+The first two started RED because `build_memory_startup_pipeline` had no injected
+phase-2 runner parameter; the corrected lock selector failed until premature
+runtime lock acquisition and its cleanup task were removed. After implementation,
+the focused batch passed 3/3, `cargo test --test memory_consumers_contract` passed
+26/26, and `cargo test --test phase2_worker_contract` passed 5/5 under Docker
+`rust:1.97.1-bookworm` on `codex-test-net`. The binary now constructs
+`ThreadManager` first and injects an `InternalConsolidationAgentRunner` backed by
+`ThreadManagerInternalConsolidationThreadRuntime`. The default pipeline path
+remains the lightweight in-process runner. The existing phase-2 worker remains
+the sole owner of workspace preparation, workspace-lock acquisition, and cleanup;
+constructing the runtime no longer prevents that owner from claiming the workspace
+or causes startup to fall back when another process legitimately owns it.
+`cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` passed in the
+same Docker image. This remains a binary-selection slice: the real internal Codex
+thread-spawning consolidation turn still needs its provider-backed E2E proof.
 
 ## Definition Of Done
 

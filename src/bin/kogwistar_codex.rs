@@ -78,8 +78,9 @@ use codex_login::default_client::originator;
 use codex_model_provider::create_model_provider;
 use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
 use kogwistar_codex::{
-    KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore, MemoryConsumerModels,
-    MemoryStartupConsumerLimits, MemoryStartupParams, ModelModelProviderClient, StoreRolloutSource,
+    InternalConsolidationAgentRunner, KogwistarAgentGraphStore, KogwistarAttachmentStore,
+    KogwistarThreadStore, MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupParams,
+    ModelModelProviderClient, StoreRolloutSource, ThreadManagerInternalConsolidationThreadRuntime,
     build_memory_startup_pipeline, history_summary,
 };
 use kogwistar_contracts::GraphModelEnvelope;
@@ -296,14 +297,6 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         .await?,
     );
     let installation_id = resolve_installation_id(&config.codex_home).await?;
-    run_memory_startup_pipeline(
-        &config,
-        &backend,
-        &workspace_id,
-        &auth_manager,
-        &installation_id,
-    )
-    .await;
     let user_instructions_provider = Arc::new(CodexHomeUserInstructionsProvider::new(
         config.codex_home.clone(),
     ));
@@ -314,7 +307,7 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let startup = codex_core_api::build_startup_models(
         &config,
         Arc::clone(&auth_manager),
-        installation_id,
+        installation_id.clone(),
         Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
     );
     let thread_manager = ThreadManager::new(
@@ -333,11 +326,21 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         Arc::clone(&thread_store),
         Some(Arc::new(KogwistarAgentGraphStore::new(
             Arc::clone(&backend),
-            workspace_id,
+            workspace_id.clone(),
         ))),
         /*attestation_provider*/ None,
         /*external_time_provider*/ None,
     );
+    let thread_manager = Arc::new(thread_manager);
+    run_memory_startup_pipeline(
+        &config,
+        &backend,
+        &workspace_id,
+        &auth_manager,
+        &installation_id,
+        Arc::clone(&thread_manager),
+    )
+    .await;
 
     let NewThread {
         thread_id, thread, ..
@@ -385,6 +388,7 @@ async fn run_memory_startup_pipeline(
     workspace_id: &str,
     auth_manager: &Arc<AuthManager>,
     installation_id: &str,
+    thread_manager: Arc<ThreadManager>,
 ) {
     if config.ephemeral || !config.features.enabled(Feature::MemoryTool) {
         return;
@@ -407,6 +411,15 @@ async fn run_memory_startup_pipeline(
         .codex_home
         .to_path_buf()
         .join(config.memories.version.directory_name());
+    let phase2_agent: Arc<dyn kogwistar_codex::Phase2AgentRunner> =
+        Arc::new(InternalConsolidationAgentRunner::new(
+            memory_root.clone(),
+            Arc::new(ThreadManagerInternalConsolidationThreadRuntime::new(
+                thread_manager,
+                config.clone(),
+                &memory_root,
+            )),
+        ));
     let pipeline = build_memory_startup_pipeline(
         Arc::clone(backend),
         workspace_id.to_owned(),
@@ -446,6 +459,7 @@ async fn run_memory_startup_pipeline(
         },
         /*rate_limit_source*/ None,
         config.memories.min_rate_limit_remaining_percent,
+        Some(phase2_agent),
     );
     let handle = pipeline.spawn();
     match handle.await {
