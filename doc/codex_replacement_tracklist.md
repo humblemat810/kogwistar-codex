@@ -429,6 +429,8 @@ memory-consumer selectors and the two git-workspace selectors, and
 `cargo clippy -p kogwistar-codex --all-targets -- -D warnings` was clean
 in-container and on the host. The git-workspace selectors exercised the real
 `SystemGitRunner` against temp repositories inside the gate image.
+GitHub Actions runs 51487421042 and 51487412823 passed both Rust jobs for
+commit 0147aca on `ubuntu-latest`.
 
 Validation: `cargo test --all-targets` passed 74/74 frozen selectors on Linux
 with Rust 1.100.1. `cargo fmt --check` and
