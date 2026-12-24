@@ -80,7 +80,7 @@ use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
 use kogwistar_codex::{
     KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore, MemoryConsumerModels,
     MemoryStartupConsumerLimits, MemoryStartupParams, ModelModelProviderClient, StoreRolloutSource,
-    build_memory_startup_pipeline,
+    build_memory_startup_pipeline, history_summary,
 };
 use kogwistar_contracts::GraphModelEnvelope;
 use kogwistar_store::{
@@ -359,15 +359,7 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
 
     turn_output?;
     let history = history_result?;
-    println!(
-        "{}",
-        serde_json::json!({
-            "type": "kogwistar.history",
-            "thread_id": thread_id_string,
-            "items": history.items.len(),
-            "revision": history.revision,
-        })
-    );
+    println!("{}", history_summary(thread_id_string, &history));
     shutdown_result.context("shut down Codex thread")?;
 
     Ok(())

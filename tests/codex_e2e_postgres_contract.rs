@@ -7,13 +7,19 @@
 
 mod postgres_common;
 
+use codex_protocol::ResponseItemId;
 use codex_protocol::ThreadId;
 use codex_protocol::models::BaseInstructions;
+use codex_protocol::models::{ContentItem, ResponseItem};
 use codex_protocol::protocol::{SessionSource, ThreadHistoryMode, ThreadMemoryMode};
+use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{
-    CreateThreadParams, ReadThreadParams, ThreadPersistenceMetadata, ThreadStore,
+    AppendThreadItemsParams, CreateThreadParams, LoadThreadHistoryParams, ReadThreadParams,
+    ThreadPersistenceMetadata, ThreadStore,
 };
-use kogwistar_codex::{KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore};
+use kogwistar_codex::{
+    KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore, history_summary,
+};
 use kogwistar_store::{GraphMutation, GraphRecord, GraphScope};
 use postgres_common::postgres_backend;
 use serde_json::json;
@@ -211,4 +217,89 @@ async fn postgres_schema_ensures_graph_tables() {
     };
     let result = store.apply_graph_mutation(mutation).await;
     assert!(result.is_ok(), "graph mutation should succeed: {result:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_thread_history_is_recoverable_after_binary_style_summary() {
+    let store1 = Arc::new(postgres_backend().await);
+    let thread_store = KogwistarThreadStore::new(store1.clone(), workspace_id());
+    let thread = ThreadId::from_u128(9006);
+    thread_store
+        .create_thread(make_thread_params(thread))
+        .await
+        .expect("thread creation should succeed");
+    thread_store
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![
+                message_item(thread, "item-user", "Remember the durable Codex history."),
+                message_item(thread, "item-assistant", "Durable Codex history is stored."),
+            ],
+        })
+        .await
+        .expect("thread history append should succeed");
+
+    let history = thread_store
+        .load_history(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .expect("history load should succeed");
+    assert_eq!(history.thread_id, thread);
+    assert!(history.items.len() >= 3);
+    assert!(
+        history
+            .revision
+            .as_deref()
+            .is_some_and(|revision| !revision.is_empty())
+    );
+    assert!(
+        serde_json::to_string(&history_summary(thread.to_string(), &history))
+            .expect("history summary should serialize")
+            .contains("kogwistar.history")
+    );
+
+    drop(store1);
+
+    let store2 = Arc::new(postgres_backend().await);
+    let thread_store2 = KogwistarThreadStore::new(store2, workspace_id());
+    let recovered = thread_store2
+        .load_history(LoadThreadHistoryParams {
+            thread_id: thread,
+            include_archived: false,
+        })
+        .await
+        .expect("fresh PostgreSQL-backed store should recover history");
+    assert_eq!(recovered.thread_id, thread);
+    assert_eq!(recovered.items.len(), history.items.len());
+    assert_eq!(
+        serde_json::to_value(&recovered.items).unwrap(),
+        serde_json::to_value(&history.items).unwrap()
+    );
+}
+
+fn message_item(thread_id: ThreadId, item_id: &str, text: &str) -> RolloutItem {
+    let _ = thread_id;
+    RolloutItem::ResponseItem(ResponseItemEnvelope {
+        item: ResponseItem::Message {
+            status: None,
+            encrypted_content: None,
+            id: Some(ResponseItemId::Text(item_id.to_owned())),
+            role: if item_id.contains("user") {
+                "user"
+            } else {
+                "assistant"
+            }
+            .to_owned(),
+            content: vec![ContentItem::OutputText {
+                text: text.to_owned(),
+                annotations: None,
+                logprobs: None,
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        },
+        metadata: None,
+    })
 }

@@ -15,6 +15,7 @@ mod guardian_feedback;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
+mod history_summary;
 mod llm_wiki_client;
 mod log_store;
 mod memory_completion;
@@ -56,6 +57,7 @@ pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
+pub use history_summary::history_summary;
 pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::{
     KogwistarLogMaintenance, KogwistarLogStore, KogwistarMaintenanceHandle, LegacyFeedbackLogSource,

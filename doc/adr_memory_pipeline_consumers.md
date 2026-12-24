@@ -179,12 +179,18 @@ real-model end-to-end remains a separate CODEX-08 milestone.
 The frozen batch supersedes the candidate list above: 15 selectors in
 `tests/memory_consumers_contract.rs` and 2 in `tests/memory_git_workspace_contract.rs`,
 with exact selectors and results recorded in `doc/codex_replacement_tracklist.md`.
+The CODEX-08 durable-history follow-up adds
+`tests/codex_e2e_postgres_contract.rs::codex_thread_history_is_recoverable_after_binary_style_summary`;
+it passes under Docker against `pgvector/pgvector:pg15`, and the same file passes
+6/6. This proves the binary `kogwistar.history` summary helper and fresh
+PostgreSQL-backed thread-history recovery. It is not evidence that the
+vendor-faithful internal consolidation thread-spawn path is complete.
 
 ## Definition Of Done
 
 - Each surface implements its seam trait and passes its provider-free frozen
   batch, `cargo clippy --all-targets -D warnings` clean, and the full Docker
-  gate (current 126-test batch plus the new selectors).
+  gate (current 127-test batch plus the new selectors).
 - The binary spawns the pipeline at startup; the provider-free wiring test
   passes.
 - Commit per milestone; watch CI after each push.
