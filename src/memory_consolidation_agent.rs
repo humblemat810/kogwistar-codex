@@ -17,8 +17,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use codex_protocol::ThreadId;
 
-use crate::memory_completion::{MemoryCompletionClient, MemoryCompletionRequest};
+use crate::memory_completion::{
+    MemoryCompletionClient, MemoryCompletionRequest, UnavailableMemoryCompletion,
+};
 use crate::memory_jobs::Stage1OutputRecord;
 use crate::memory_phase2_worker::{Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat};
 
@@ -27,6 +30,70 @@ selected stage-1 rollout summaries and raw memories. Respond with the consolidat
 memory text only; do not include analysis preamble.";
 
 const EMPTY_MEMORY_BODY: &str = "No raw memories yet.";
+
+/// Prompt contract for the vendor-faithful internal consolidation thread seam.
+/// The implementation receives the memory root and renders the vendor prompt
+/// with its own pinned template, avoiding a private vendor helper dependency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationThreadPrompt {
+    pub memory_root: PathBuf,
+}
+
+/// Input for spawning one internal Codex consolidation thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InternalThreadSpawnRequest {
+    pub prompt: ConsolidationThreadPrompt,
+}
+
+/// Result returned after the internal thread has been spawned and its initial
+/// user input has been accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InternalThreadSpawnResult {
+    pub thread_id: ThreadId,
+}
+
+/// Seam for the vendor-faithful binary path that spawns a real internal Codex
+/// consolidation thread. Implementations own thread shutdown and removal.
+#[async_trait]
+pub trait InternalConsolidationThreadRuntime: Send + Sync {
+    async fn spawn(&self, request: InternalThreadSpawnRequest)
+    -> Result<InternalThreadSpawnResult>;
+}
+
+/// Kogwistar-backed consolidation agent that delegates to an internal Codex
+/// thread instead of writing artifacts from a one-shot completion response.
+pub struct InternalConsolidationAgentRunner {
+    prompt: ConsolidationThreadPrompt,
+    runtime: Arc<dyn InternalConsolidationThreadRuntime>,
+}
+
+impl InternalConsolidationAgentRunner {
+    pub fn new(memory_root: PathBuf, runtime: Arc<dyn InternalConsolidationThreadRuntime>) -> Self {
+        Self {
+            prompt: ConsolidationThreadPrompt { memory_root },
+            runtime,
+        }
+    }
+}
+
+#[async_trait]
+impl Phase2AgentRunner for InternalConsolidationAgentRunner {
+    async fn run(
+        &self,
+        _inputs: &[Stage1OutputRecord],
+        heartbeat: Arc<dyn Phase2Heartbeat>,
+    ) -> Result<Phase2AgentStatus> {
+        if !heartbeat.beat().await? {
+            return Ok(Phase2AgentStatus::Errored);
+        }
+        self.runtime
+            .spawn(InternalThreadSpawnRequest {
+                prompt: self.prompt.clone(),
+            })
+            .await?;
+        Ok(Phase2AgentStatus::Completed)
+    }
+}
 
 /// Kogwistar-backed lightweight consolidation agent: confirm ownership, run
 /// one completion call over the selected stage-1 outputs, and write the
@@ -37,6 +104,7 @@ pub struct ConsolidationAgentRunner {
     completion: Arc<dyn MemoryCompletionClient>,
     model: String,
     root: PathBuf,
+    internal_runtime: Option<Arc<dyn InternalConsolidationThreadRuntime>>,
 }
 
 impl ConsolidationAgentRunner {
@@ -45,6 +113,19 @@ impl ConsolidationAgentRunner {
             completion,
             model,
             root,
+            internal_runtime: None,
+        }
+    }
+
+    pub fn with_internal_thread_runtime(
+        root: PathBuf,
+        runtime: Arc<dyn InternalConsolidationThreadRuntime>,
+    ) -> Self {
+        Self {
+            completion: Arc::new(UnavailableMemoryCompletion),
+            model: String::new(),
+            root,
+            internal_runtime: Some(runtime),
         }
     }
 }
@@ -60,6 +141,16 @@ impl Phase2AgentRunner for ConsolidationAgentRunner {
         // work, so a lost lease never spends tokens or writes artifacts.
         if !heartbeat.beat().await? {
             return Ok(Phase2AgentStatus::Errored);
+        }
+        if let Some(runtime) = &self.internal_runtime {
+            runtime
+                .spawn(InternalThreadSpawnRequest {
+                    prompt: ConsolidationThreadPrompt {
+                        memory_root: self.root.clone(),
+                    },
+                })
+                .await?;
+            return Ok(Phase2AgentStatus::Completed);
         }
         if inputs.is_empty() {
             write_artifacts(&self.root, EMPTY_MEMORY_BODY)?;

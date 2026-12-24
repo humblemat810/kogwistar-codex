@@ -65,7 +65,10 @@ pub use log_store::{
 pub use memory_completion::{
     MemoryCompletionClient, MemoryCompletionRequest, UnavailableMemoryCompletion,
 };
-pub use memory_consolidation_agent::ConsolidationAgentRunner;
+pub use memory_consolidation_agent::{
+    ConsolidationAgentRunner, ConsolidationThreadPrompt, InternalConsolidationAgentRunner,
+    InternalConsolidationThreadRuntime, InternalThreadSpawnRequest, InternalThreadSpawnResult,
+};
 pub use memory_git_workspace::{GitMemoryWorkspace, GitRunner, SystemGitRunner};
 pub use memory_jobs::{
     KogwistarMemoryJobs, Phase2JobRecord, Stage1JobRecord, Stage1OutputRecord, Stage1StartupClaim,

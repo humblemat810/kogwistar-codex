@@ -186,6 +186,19 @@ it passes under Docker against `pgvector/pgvector:pg15`, and the same file passe
 PostgreSQL-backed thread-history recovery. It is not evidence that the
 vendor-faithful internal consolidation thread-spawn path is complete.
 
+The CODEX-08 internal consolidation thread-spawn seam adds a bounded
+`InternalConsolidationThreadRuntime` binding. The lightweight runner can accept
+that runtime and, after the ownership heartbeat succeeds, hands off a
+`ConsolidationThreadPrompt { memory_root }`; the production implementation owns
+rendering the vendor prompt and starting a real `SessionSource::Internal(
+InternalSessionSource::MemoryConsolidation)` thread. The frozen provider-free
+batch is three memory-consumer selectors plus the existing phase-2 worker
+failure-label selector with an internal-thread spawn-error case. Under Docker,
+those focused selectors pass 3/3 and 1/1; the full relevant files pass 18/18 and
+5/5. `cargo fmt --check` and host `cargo clippy -p kogwistar-codex --all-targets
+-- -D warnings` are clean. This closes only the bounded seam and worker mapping;
+the real vendor-faithful internal-thread E2E remains the open CODEX-08 milestone.
+
 ## Definition Of Done
 
 - Each surface implements its seam trait and passes its provider-free frozen

@@ -456,6 +456,26 @@ through the vendor `ModelProvider` streaming path.
 GitHub Actions run 51545244356 passed the Rust job for commit 208a01a on
 `ubuntu-latest`.
 
+The CODEX-08 internal consolidation thread-spawn seam freezes four provider-free
+selectors before implementation:
+`consolidation_agent_internal_thread_runtime_spawns_vendor_source_prompt`,
+`consolidation_agent_internal_thread_runtime_ownership_lost_before_spawn_skips_thread`,
+`consolidation_agent_internal_thread_runtime_error_propagates_without_writing_fallback_artifacts`,
+and `phase2_worker_failure_stages_mark_job_with_vendor_labels` with its new
+internal-thread spawn-error case. Baseline: the four selectors failed with
+`E0432` unresolved imports for `ConsolidationThreadPrompt`,
+`InternalConsolidationThreadRuntime`, `InternalThreadSpawnRequest`, and
+`InternalThreadSpawnResult`. Evidence: under Docker `rust:1.97.1-bookworm` on
+`codex-test-net`, the three new memory-consumer selectors passed 3/3, the
+phase-2 worker selector passed 1/1, `cargo test --test memory_consumers_contract`
+passed 18/18, and `cargo test --test phase2_worker_contract` passed 5/5.
+`cargo fmt --check` passed on the host and
+`cargo clippy -p kogwistar-codex --all-targets -- -D warnings` passed on the
+host; the Docker image intentionally did not run clippy because it lacks that
+component. This proves the bounded internal-thread seam and worker failure
+mapping. It is not evidence that the real vendor-faithful internal Codex
+consolidation E2E is complete.
+
 Validation: `cargo test --all-targets` passed 74/74 frozen selectors on Linux
 with Rust 1.100.1. `cargo fmt --check` and
 `cargo clippy --all-targets -- -D warnings` also passed. The 74-test batch

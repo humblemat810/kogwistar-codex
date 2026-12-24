@@ -11,14 +11,15 @@ use codex_protocol::protocol::{RateLimitReachedType, RateLimitSnapshot, RateLimi
 use codex_protocol::{MemoryVersion, ThreadId};
 use codex_thread_store::ThreadStore;
 use kogwistar_codex::{
-    BackendRateLimitGuard, BackendRateLimitSource, ConsolidationAgentRunner, GitMemoryWorkspace,
-    KogwistarMemoryJobs, KogwistarThreadStore, MemoryCompletionClient, MemoryCompletionRequest,
-    MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupOutcome, MemoryStartupParams,
-    Phase1Worker, Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome,
-    RateLimitGuard, RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor,
-    Stage1OutputRecord, Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams,
-    StoreRolloutSource, SystemGitRunner, UnavailableMemoryCompletion,
-    build_memory_startup_pipeline,
+    BackendRateLimitGuard, BackendRateLimitSource, ConsolidationAgentRunner,
+    ConsolidationThreadPrompt, GitMemoryWorkspace, InternalConsolidationThreadRuntime,
+    InternalThreadSpawnRequest, InternalThreadSpawnResult, KogwistarMemoryJobs,
+    KogwistarThreadStore, MemoryCompletionClient, MemoryCompletionRequest, MemoryConsumerModels,
+    MemoryStartupConsumerLimits, MemoryStartupOutcome, MemoryStartupParams, Phase1Worker,
+    Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome, RateLimitGuard,
+    RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor, Stage1OutputRecord,
+    Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams, StoreRolloutSource, SystemGitRunner,
+    UnavailableMemoryCompletion, build_memory_startup_pipeline,
 };
 use kogwistar_store::{
     GraphMutation, GraphMutationStore, GraphProjectionPageRead, GraphProjectionRead, GraphRecord,
@@ -199,6 +200,46 @@ struct LostOwnershipHeartbeat;
 impl Phase2Heartbeat for LostOwnershipHeartbeat {
     async fn beat(&self) -> Result<bool> {
         Ok(false)
+    }
+}
+
+#[derive(Default)]
+struct RecordingInternalThreadRuntime {
+    calls: Mutex<Vec<InternalThreadSpawnRequest>>,
+}
+
+impl RecordingInternalThreadRuntime {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn calls(&self) -> Vec<InternalThreadSpawnRequest> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for RecordingInternalThreadRuntime {
+    async fn spawn(
+        &self,
+        request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        self.calls.lock().unwrap().push(request);
+        Ok(InternalThreadSpawnResult {
+            thread_id: thread_id(3230),
+        })
+    }
+}
+
+struct FailingInternalThreadRuntime;
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for FailingInternalThreadRuntime {
+    async fn spawn(
+        &self,
+        _request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        Err(anyhow!("internal thread spawn failed"))
     }
 }
 
@@ -543,6 +584,88 @@ async fn consolidation_agent_ownership_lost_errors() {
     assert_eq!(status, Phase2AgentStatus::Errored);
     assert_eq!(completion.call_count(), 0);
     assert!(!root.join("MEMORY.md").exists());
+}
+
+#[tokio::test]
+async fn consolidation_agent_internal_thread_runtime_spawns_vendor_source_prompt() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memories");
+    let runtime = Arc::new(RecordingInternalThreadRuntime::new());
+    let agent =
+        ConsolidationAgentRunner::with_internal_thread_runtime(root.clone(), runtime.clone());
+    let inputs = vec![stage1_output_record(
+        thread_id(3231),
+        "raw one",
+        "summary one",
+        Some("slug-one"),
+    )];
+
+    let status = agent
+        .run(&inputs, Arc::new(AlwaysOwnedHeartbeat))
+        .await
+        .unwrap();
+
+    assert_eq!(status, Phase2AgentStatus::Completed);
+    let calls = runtime.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].prompt,
+        ConsolidationThreadPrompt {
+            memory_root: root.clone(),
+        }
+    );
+    assert!(!root.join("MEMORY.md").exists());
+}
+
+#[tokio::test]
+async fn consolidation_agent_internal_thread_runtime_ownership_lost_before_spawn_skips_thread() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memories");
+    let runtime = Arc::new(RecordingInternalThreadRuntime::new());
+    let agent =
+        ConsolidationAgentRunner::with_internal_thread_runtime(root.clone(), runtime.clone());
+    let inputs = vec![stage1_output_record(
+        thread_id(3240),
+        "raw one",
+        "summary one",
+        Some("slug-one"),
+    )];
+
+    let status = agent
+        .run(&inputs, Arc::new(LostOwnershipHeartbeat))
+        .await
+        .unwrap();
+
+    assert_eq!(status, Phase2AgentStatus::Errored);
+    assert!(runtime.calls().is_empty());
+    assert!(!root.join("MEMORY.md").exists());
+}
+
+#[tokio::test]
+async fn consolidation_agent_internal_thread_runtime_error_propagates_without_writing_fallback_artifacts()
+ {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memories");
+    let runtime = Arc::new(FailingInternalThreadRuntime);
+    let agent = ConsolidationAgentRunner::with_internal_thread_runtime(root.clone(), runtime);
+    let inputs = vec![stage1_output_record(
+        thread_id(3250),
+        "raw one",
+        "summary one",
+        Some("slug-one"),
+    )];
+
+    let error = agent
+        .run(&inputs, Arc::new(AlwaysOwnedHeartbeat))
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("internal thread spawn failed"),
+        "unexpected error: {error}"
+    );
+    assert!(!root.join("MEMORY.md").exists());
+    assert!(!root.join("memory_summary.md").exists());
 }
 
 #[tokio::test]
