@@ -139,9 +139,15 @@ missing checkpoint therefore does not become a second source of truth.
   attempt without the vendor's startup spawn loop, rate-limit guard, or
   metrics reporting; those also belong to the in-process consumer slice.
   The startup pipeline orchestrator (`MemoryStartupPipeline::run_once`/`spawn`)
-  now supplies that ordering, guard, and entry point, but the facade-level
-  `StateRuntime` call boundary, real extractor/agent implementations, and
-  binary-level consumer wiring remain open.
+  now supplies that ordering, guard, and entry point, and the real in-process
+  consumers landed per `doc/adr_memory_pipeline_consumers.md`: the rollout
+  stage-1 extractor, the lightweight consolidation agent, the git-baseline
+  workspace, the backend rate-limit guard, and the binary startup wiring
+  through the `MemoryCompletionClient`, `RolloutSource`,
+  `BackendRateLimitSource`, and `GitRunner` seams. The facade-level
+  `StateRuntime` call boundary remains open, and the auth-bound model provider
+  client plus the vendor-faithful thread-spawning agent remain for the
+  CODEX-08 E2E milestone.
 - The remaining concrete `StateRuntime` surfaces that are still out of scope
   for this seam: recovery helpers.
 - An in-process Codex consumer that drives `KogwistarStateFacade` through a

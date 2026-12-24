@@ -1,4 +1,4 @@
-﻿use std::collections::BTreeMap;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::IsTerminal;
@@ -75,7 +75,11 @@ use codex_core_api::resolve_bootstrap_respect_system_proxy;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
-use kogwistar_codex::{KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore};
+use kogwistar_codex::{
+    KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore, MemoryConsumerModels,
+    MemoryStartupConsumerLimits, MemoryStartupParams, StoreRolloutSource,
+    UnavailableMemoryCompletion, build_memory_startup_pipeline,
+};
 use kogwistar_contracts::GraphModelEnvelope;
 use kogwistar_store::{
     AppliedGraphMutation, GraphAuthorityCapability, GraphIncidentEdgeRead, GraphMutation,
@@ -271,6 +275,8 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         Arc::new(KogwistarBackend::InMemory(InMemoryStore::default()))
     };
 
+    run_memory_startup_pipeline(&config, &backend, &workspace_id).await;
+
     let auth_manager =
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
@@ -357,6 +363,84 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     shutdown_result.context("shut down Codex thread")?;
 
     Ok(())
+}
+
+/// Mirrors the vendor `DEFAULT_MEMORY_EXTRACTION_PREFERRED_MODEL`.
+const DEFAULT_MEMORY_EXTRACTION_MODEL: &str = "gpt-6-luna";
+/// Mirrors the vendor `DEFAULT_MEMORY_CONSOLIDATION_PREFERRED_MODEL`.
+const DEFAULT_MEMORY_CONSOLIDATION_MODEL: &str = "gpt-6.1-terra";
+
+/// Runs the ADR-002 in-process memory consumers at startup, mirroring the
+/// vendor `start_memories_startup_task` gate: ephemeral sessions and a
+/// disabled `MemoryTool` feature skip the pipeline, and this binary always
+/// runs as a root `exec` source. The pipeline is spawned as a background
+/// task and awaited so the outcome is logged before the one-shot process
+/// exits. The completion client is the ADR-002 placeholder until the
+/// provider-backed client lands with the CODEX-08 E2E milestone, so claimed
+/// stage-1 jobs fail through their vendor failure paths instead of
+/// producing memories.
+async fn run_memory_startup_pipeline(
+    config: &Config,
+    backend: &Arc<KogwistarBackend>,
+    workspace_id: &str,
+) {
+    if config.ephemeral || !config.features.enabled(Feature::MemoryTool) {
+        return;
+    }
+    tracing::warn!(
+        "memory startup wiring uses the placeholder completion client; \
+stage-1 extractions will fail until a provider-backed client is wired"
+    );
+    let memory_root = config
+        .codex_home
+        .to_path_buf()
+        .join(config.memories.version.directory_name());
+    let pipeline = build_memory_startup_pipeline(
+        Arc::clone(backend),
+        workspace_id.to_owned(),
+        memory_root,
+        Arc::new(UnavailableMemoryCompletion),
+        Arc::new(StoreRolloutSource::new(
+            Arc::clone(backend),
+            workspace_id.to_owned(),
+        )),
+        MemoryConsumerModels {
+            extraction: config
+                .memories
+                .extract_model
+                .clone()
+                .unwrap_or_else(|| DEFAULT_MEMORY_EXTRACTION_MODEL.to_owned()),
+            consolidation: config
+                .memories
+                .consolidation_model
+                .clone()
+                .unwrap_or_else(|| DEFAULT_MEMORY_CONSOLIDATION_MODEL.to_owned()),
+            version: config.memories.version,
+        },
+        MemoryStartupParams {
+            ephemeral: config.ephemeral,
+            memory_tool_enabled: true,
+            non_root_agent: false,
+            prune_max_unused_days: config.memories.max_unused_days,
+            prune_limit: 200,
+        },
+        MemoryStartupConsumerLimits {
+            stage1_max_claimed: config.memories.max_rollouts_per_startup,
+            stage1_max_age_days: config.memories.max_rollout_age_days,
+            stage1_min_rollout_idle_hours: config.memories.min_rollout_idle_hours,
+            stage2_max_raw_memories: config.memories.max_raw_memories_for_consolidation,
+            stage2_max_unused_days: config.memories.max_unused_days,
+            ..MemoryStartupConsumerLimits::default()
+        },
+        /*rate_limit_source*/ None,
+        config.memories.min_rate_limit_remaining_percent,
+    );
+    let handle = pipeline.spawn();
+    match handle.await {
+        Ok(Ok(outcome)) => tracing::info!("memory startup pipeline finished: {outcome:?}"),
+        Ok(Err(err)) => tracing::warn!("memory startup pipeline failed: {err:?}"),
+        Err(err) => tracing::warn!("memory startup pipeline task failed: {err}"),
+    }
 }
 
 async fn new_config(

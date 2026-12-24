@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Date
 
@@ -103,6 +103,44 @@ vendor or Kogwistar primitives:
    enabled and the session is eligible. The pipeline's returned outcome is
    logged (the vendor warns only; this seam reports).
 
+## Seam Deviations (as implemented)
+
+The implementation keeps the seam traits above but deviates from the vendor
+bindings in four bounded ways, recorded so the E2E milestone does not mistake
+them for parity gaps:
+
+1. **`MemoryCompletionClient` instead of direct `ModelProvider`.** The vendor
+   `ModelProvider` carries authentication, account, and API-provider context
+   built from session auth (`auth_provider_from_auth`), which this library
+   does not own. The consumers call a bounded
+   `MemoryCompletionClient::complete(request)` seam (`model`,
+   `system_prompt`, `input_text`), keeping extraction and consolidation
+   provider-free. The binary currently wires `UnavailableMemoryCompletion`:
+   every call fails through the workers' existing vendor failure paths, so
+   startup never fabricates memory content. The auth-bound provider client
+   lands with the CODEX-08 E2E milestone. Model names still come from
+   `Config.memories` (`extract_model`/`consolidation_model`), preserving the
+   vendor configuration surface.
+2. **`GitRunner` CLI instead of the gix bindings.** The vendor workspace uses
+   `codex-git-utils` gix bindings; this implementation injects a small
+   `GitRunner` trait with `SystemGitRunner` (git CLI), keeping the heavy
+   dependency tree out of the gate image. Baseline commit, diff artifact, and
+   reset semantics mirror the vendor flow; the temp-repo contract tests
+   exercise the real runner.
+3. **Injected `BackendRateLimitSource`.** The vendor guard fetches rate-limit
+   snapshots through the codex-backend auth context; this seam injects the
+   snapshot source because the backend client needs vendor auth plumbing this
+   library does not own. With no source or no snapshot the guard returns
+   `Err`, which the orchestrator still treats as fail-open, mirroring the
+   vendor `unwrap_or(true)` outcome.
+4. **Rollout path via thread-record metadata.** Instead of the `codex-rollout`
+   parsing dependency, `StoreRolloutSource` reads the claimed thread's
+   `rollout_path` from the thread record's `metadata_patch` in the graph
+   store, and the extractor parses the JSONL minimally (a leading
+   `session_meta` line, then `role: text` lines). A missing record or a
+   malformed rollout surfaces as an extractor `Err` through the worker's
+   existing failure path.
+
 ## Provider-Free Test Plan
 
 The implementation slice freezes its complete selector batch before coding
@@ -126,6 +164,9 @@ Candidate selectors:
 
 The binary selector asserts wiring and gate-skip without invoking a model; the
 real-model end-to-end remains a separate CODEX-08 milestone.
+The frozen batch supersedes the candidate list above: 15 selectors in
+`tests/memory_consumers_contract.rs` and 2 in `tests/memory_git_workspace_contract.rs`,
+with exact selectors and results recorded in `doc/codex_replacement_tracklist.md`.
 
 ## Definition Of Done
 
