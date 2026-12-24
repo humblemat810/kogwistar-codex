@@ -97,11 +97,13 @@ vendor or Kogwistar primitives:
    rate-limit snapshot when a codex-backend auth context is present; returns
    `Err` (fail-open through the orchestrator) otherwise or on backend error,
    mirroring the vendor `unwrap_or(true)`.
-5. **Binary wiring.** `src/bin/kogwistar_codex.rs` constructs the four
-   collaborators from its `Config`/auth and the existing `KogwistarBackend`, and
-   spawns `MemoryStartupPipeline::spawn()` at startup when the memory feature is
-   enabled and the session is eligible. The pipeline's returned outcome is
-   logged (the vendor warns only; this seam reports).
+5. **Binary wiring.** `src/bin/kogwistar_codex.rs` constructs the collaborators
+   — including the auth-bound `ModelModelProviderClient` over
+   `create_model_provider` — from its `Config`/auth and the existing
+   `KogwistarBackend`, and spawns `MemoryStartupPipeline::spawn()` at startup
+   when the memory feature is enabled and the session is eligible. The
+   pipeline's returned outcome is logged (the vendor warns only; this seam
+   reports).
 
 ## Seam Deviations (as implemented)
 
@@ -115,12 +117,22 @@ them for parity gaps:
    does not own. The consumers call a bounded
    `MemoryCompletionClient::complete(request)` seam (`model`,
    `system_prompt`, `input_text`), keeping extraction and consolidation
-   provider-free. The binary currently wires `UnavailableMemoryCompletion`:
-   every call fails through the workers' existing vendor failure paths, so
-   startup never fabricates memory content. The auth-bound provider client
-   lands with the CODEX-08 E2E milestone. Model names still come from
-   `Config.memories` (`extract_model`/`consolidation_model`), preserving the
-   vendor configuration surface.
+   provider-free. The binary wires the CODEX-08 auth-bound
+   `ModelModelProviderClient`: it builds the provider with
+   `create_model_provider(config.model_provider, Some(auth_manager))` and
+   mirrors the vendor `MemoryStartupContext::stream_stage_one_prompt` loop
+   (fresh `ThreadId` per completion, delta accumulation, output-item
+   fallback, `Completed` stop), so claimed stage-1 jobs produce memories
+   through the vendor `ModelProvider` path. One bounded deviation remains:
+   the vendor labels detached memory requests with
+   `CodexResponsesRequestKind::Memory` via `detached_memory_responses_metadata`,
+   which requires a `ThreadManager` that does not exist when the startup
+   pipeline runs; the client therefore uses the public
+   `codex_core::test_support::responses_metadata` constructor with the `Turn`
+   request kind. Completion semantics are unchanged; only the request label
+   and the git-workspace/policy metadata enrichments differ. Model names
+   still come from `Config.memories` (`extract_model`/`consolidation_model`),
+   preserving the vendor configuration surface.
 2. **`GitRunner` CLI instead of the gix bindings.** The vendor workspace uses
    `codex-git-utils` gix bindings; this implementation injects a small
    `GitRunner` trait with `SystemGitRunner` (git CLI), keeping the heavy

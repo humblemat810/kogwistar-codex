@@ -11,14 +11,23 @@ base64 = "0.22"
 async-trait = "0.1"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
 tracing = "0.1"
 codex-agent-graph-store = { path = "vendor/openai-codex/codex-rs/agent-graph-store" }
 codex-attachment-store = { path = "vendor/openai-codex/codex-rs/attachment-store" }
 codex-app-server-protocol = { path = "vendor/openai-codex/codex-rs/app-server-protocol" }
+codex-core = { path = "vendor/openai-codex/codex-rs/core" }
 codex-core-api = { path = "vendor/openai-codex/codex-rs/core-api" }
+codex-http-client = { path = "vendor/openai-codex/codex-rs/http-client" }
+codex-login = { path = "vendor/openai-codex/codex-rs/login" }
+codex-model-provider = { path = "vendor/openai-codex/codex-rs/model-provider" }
+codex-models-manager = { path = "vendor/openai-codex/codex-rs/models-manager" }
+codex-otel = { path = "vendor/openai-codex/codex-rs/otel" }
 codex-protocol = { path = "vendor/openai-codex/codex-rs/protocol" }
 codex-rollout = { path = "vendor/openai-codex/codex-rs/rollout" }
+codex-rollout-trace = { path = "vendor/openai-codex/codex-rs/rollout-trace" }
 codex-state = { path = "vendor/openai-codex/codex-rs/state" }
+codex-thread-context-ids = { path = "vendor/openai-codex/codex-rs/thread-context-ids" }
 codex-thread-store = { path = "vendor/openai-codex/codex-rs/thread-store" }
 codex-utils-model-facing-id = { path = "vendor/openai-codex/codex-rs/utils/model-facing-id" }
 chrono = { version = "0.4", features = ["serde"] }
@@ -43,6 +52,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 axum = "0.8"
 http = "1"
+codex-model-provider-info = { path = "vendor/openai-codex/codex-rs/model-provider-info" }
 
 [[test]]
 name = "cross_process_queue_contract"
