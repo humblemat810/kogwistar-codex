@@ -453,6 +453,8 @@ in-container and on the host. The binary startup pipeline now wires the
 auth-bound `ModelModelProviderClient` over `create_model_provider` in place of
 `UnavailableMemoryCompletion`, so claimed stage-1 jobs produce memories
 through the vendor `ModelProvider` streaming path.
+GitHub Actions run 51545244356 passed the Rust job for commit 208a01a on
+`ubuntu-latest`.
 
 Validation: `cargo test --all-targets` passed 74/74 frozen selectors on Linux
 with Rust 1.100.1. `cargo fmt --check` and
