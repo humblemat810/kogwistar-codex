@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
+use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use codex_state::{LogEntry, LogQuery, LogRow};
 use kogwistar_store::{
@@ -11,16 +13,26 @@ use kogwistar_store::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 const PROJECTION_KEY: &str = "log_state";
 const PARTITION_BYTES: i64 = 10 * 1024 * 1024;
 const PARTITION_ROWS: usize = 1_000;
 
+/// Read-only feedback-log source for a previous Codex log directory.
+/// Mirrors `StateRuntime::query_legacy_feedback_logs_for_threads`, which
+/// reads the legacy SQLite log database without creating or migrating it.
+#[async_trait]
+pub trait LegacyFeedbackLogSource: Send + Sync {
+    async fn legacy_feedback_logs(&self, thread_ids: &[&str]) -> Result<Vec<u8>>;
+}
+
 pub struct KogwistarLogStore<S> {
     store: Arc<S>,
     workspace_id: String,
     operation_lock: Arc<Mutex<()>>,
+    legacy_source: Option<Arc<dyn LegacyFeedbackLogSource>>,
 }
 
 impl<S> Clone for KogwistarLogStore<S> {
@@ -29,6 +41,7 @@ impl<S> Clone for KogwistarLogStore<S> {
             store: Arc::clone(&self.store),
             workspace_id: self.workspace_id.clone(),
             operation_lock: Arc::clone(&self.operation_lock),
+            legacy_source: self.legacy_source.clone(),
         }
     }
 }
@@ -39,7 +52,13 @@ impl<S: EventWriteStore + ProjectionWriteStore + 'static> KogwistarLogStore<S> {
             store,
             workspace_id: workspace_id.into(),
             operation_lock: Arc::new(Mutex::new(())),
+            legacy_source: None,
         }
+    }
+
+    pub fn with_legacy_source(mut self, source: Arc<dyn LegacyFeedbackLogSource>) -> Self {
+        self.legacy_source = Some(source);
+        self
     }
 
     pub async fn insert_log(&self, entry: &LogEntry) -> Result<()> {
@@ -166,9 +185,15 @@ impl<S: EventWriteStore + ProjectionWriteStore + 'static> KogwistarLogStore<S> {
 
     pub async fn query_legacy_feedback_logs_for_threads(
         &self,
-        _thread_ids: &[&str],
+        thread_ids: &[&str],
     ) -> Result<Vec<u8>> {
-        bail!("legacy log database is not configured")
+        if thread_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        match &self.legacy_source {
+            Some(source) => source.legacy_feedback_logs(thread_ids).await,
+            None => Ok(Vec::new()),
+        }
     }
 
     pub async fn checkpoint_seq(&self) -> Result<Option<i64>> {
@@ -471,4 +496,68 @@ fn format_feedback_log_line(row: &LogRow) -> String {
         line.push('\n');
     }
     line
+}
+
+/// Background ownership for idempotent log maintenance. Replaces the
+/// concrete `SqliteReclamationWorker` lifecycle inside `StateRuntime`: the
+/// scheduler repeatedly runs the same pruning and projection rebuild that an
+/// external operator could invoke manually, and `close` deterministically
+/// stops it.
+pub struct KogwistarLogMaintenance<S> {
+    logs: Arc<KogwistarLogStore<S>>,
+    interval: Duration,
+}
+
+impl<S: EventWriteStore + ProjectionWriteStore + Send + Sync + 'static> KogwistarLogMaintenance<S> {
+    pub fn new(logs: Arc<KogwistarLogStore<S>>, interval: Duration) -> Self {
+        Self { logs, interval }
+    }
+
+    /// One maintenance pass: prune over-budget partitions, then rebuild the
+    /// projection checkpoint. Both steps are idempotent.
+    pub async fn run_once(&self) -> Result<usize> {
+        let pruned = self.logs.prune_logs().await?;
+        self.logs.rebuild_log_projection().await?;
+        Ok(pruned)
+    }
+
+    pub fn spawn(self) -> KogwistarMaintenanceHandle {
+        let (shutdown_send, mut shutdown_recv) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(self.interval) => {
+                        let _ = self.run_once().await;
+                    }
+                    _ = shutdown_recv.changed() => break,
+                }
+            }
+        });
+        KogwistarMaintenanceHandle {
+            shutdown: shutdown_send,
+            task: Some(task),
+        }
+    }
+}
+
+pub struct KogwistarMaintenanceHandle {
+    shutdown: watch::Sender<bool>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl KogwistarMaintenanceHandle {
+    /// Signal the scheduler to stop and wait for the background task to exit.
+    pub async fn close(mut self) {
+        let _ = self.shutdown.send(true);
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for KogwistarMaintenanceHandle {
+    fn drop(&mut self) {
+        let _ = self.shutdown.send(true);
+        self.task = None;
+    }
 }

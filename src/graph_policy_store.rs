@@ -81,8 +81,9 @@ impl<S: GraphMutationStore + 'static> GraphPolicyStore<S> {
         format!("graph.delegation:{delegation_id}")
     }
 
-    fn policy_metadata_id(key: &str) -> String {
-        format!("graph.policy_metadata:{key}")
+    fn policy_metadata_id(&self, key: &str) -> String {
+        let workspace_id = self.scope.workspace_id.as_deref().unwrap_or_default();
+        format!("graph.policy_metadata:{workspace_id}:{key}")
     }
 
     /// Run an async future on a dedicated thread with its own tokio runtime,
@@ -316,7 +317,7 @@ impl<S: GraphMutationStore + 'static> PolicyStore for GraphPolicyStore<S> {
         let records = self.read_all_nodes();
         records
             .iter()
-            .find(|record| record.id == Self::policy_metadata_id("revision"))
+            .find(|record| record.id == self.policy_metadata_id("revision"))
             .and_then(|record| record.metadata.get("revision"))
             .and_then(Value::as_u64)
             .unwrap_or(0)
@@ -326,9 +327,10 @@ impl<S: GraphMutationStore + 'static> PolicyStore for GraphPolicyStore<S> {
         let next = self.revision() + 1;
         let store = Arc::clone(&self.store);
         let scope = self.scope.clone();
+        let metadata_id = self.policy_metadata_id("revision");
         self.block_on(async move {
             let record = GraphRecord {
-                id: GraphPolicyStore::<S>::policy_metadata_id("revision"),
+                id: metadata_id,
                 document: None,
                 metadata: metadata([
                     ("codex_kind".to_owned(), json!(POLICY_METADATA_KIND)),
@@ -338,7 +340,7 @@ impl<S: GraphMutationStore + 'static> PolicyStore for GraphPolicyStore<S> {
                 embedding: None,
             };
             store
-                .apply_graph_mutation(mutation(&scope, "node", "ADD", record))
+                .apply_graph_mutation(mutation(&scope, "node", "REPLACE", record))
                 .await
                 .expect("policy revision store");
         });

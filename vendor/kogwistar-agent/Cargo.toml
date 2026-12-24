@@ -1,0 +1,36 @@
+﻿[package]
+name = "kogwistar-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT"
+description = "Secure agent runtime boundary built on Kogwistar"
+
+[features]
+default = ["sqlite"]
+sqlite = ["rusqlite"]
+no-sqlite = []
+
+[dependencies]
+toml = '0.8'
+regex = '1'
+hmac = '0.12'
+kogwistar-runtime = { git = 'https://github.com/humblemat810/kogwistar.git', rev = 'c4be5d6bad2727ed08cbd49a18838146fcf8ce21' }
+kogwistar-core-agent = { package = 'kogwistar-agent', git = 'https://github.com/humblemat810/kogwistar.git', rev = 'c4be5d6bad2727ed08cbd49a18838146fcf8ce21' }
+kogwistar-store = { git = 'https://github.com/humblemat810/kogwistar.git', rev = 'c4be5d6bad2727ed08cbd49a18838146fcf8ce21' }
+chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.42", features = ["bundled"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+tempfile = "3"
+rusqlite = { version = "0.42", features = ["bundled"] }
+kogwistar-store-memory = { git = 'https://github.com/humblemat810/kogwistar.git', rev = 'c4be5d6bad2727ed08cbd49a18838146fcf8ce21' }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+kogwistar-store-sqlite = { git = 'https://github.com/humblemat810/kogwistar.git', rev = 'c4be5d6bad2727ed08cbd49a18838146fcf8ce21' }

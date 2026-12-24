@@ -1,0 +1,112 @@
+diff --git a/codex-rs/attachment-store/src/lib.rs b/codex-rs/attachment-store/src/lib.rs
+index 56f44d1..83770e7 100644
+--- a/codex-rs/attachment-store/src/lib.rs
++++ b/codex-rs/attachment-store/src/lib.rs
+@@ -65,6 +65,15 @@ pub enum UploadContent {
+         /// Encoded audio bytes.
+         data: Vec<u8>,
+     },
++    /// A Markdown document for page-index parsing.
++    Markdown {
++        /// Document file name.
++        file_name: String,
++        /// Caller-supplied tags used by storage backends for policy decisions.
++        tags: HashMap<String, String>,
++        /// UTF-8 Markdown text content.
++        content: String,
++    },
+ }
+ 
+ impl fmt::Debug for UploadContent {
+@@ -85,6 +94,14 @@ impl fmt::Debug for UploadContent {
+                 .field("declared_mime_type", declared_mime_type)
+                 .field("data", &"<redacted>")
+                 .finish(),
++            Self::Markdown {
++                file_name, tags, ..
++            } => formatter
++                .debug_struct("Markdown")
++                .field("file_name", file_name)
++                .field("tags", tags)
++                .field("content", &"<redacted>")
++                .finish(),
+         }
+     }
+ }
+@@ -233,7 +250,9 @@ impl AttachmentStore for InlineAttachmentStore {
+     fn upload(&self, request: UploadRequest) -> UploadFuture<'_> {
+         Box::pin(async move {
+             let bytes = match request.content {
+-                UploadContent::Image { data, .. } | UploadContent::ToolAudio { data, .. } => data,
++                UploadContent::Image { data, .. } => data,
++                UploadContent::ToolAudio { data, .. } => data,
++                UploadContent::Markdown { content, .. } => content.as_bytes().to_vec(),
+             };
+             Ok(UploadResult::Inline { bytes })
+         })
+diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs/core/src/context/world_state/top_level_tools.rs
+index 2af8b23..236a571 100644
+--- a/codex-rs/core/src/context/world_state/top_level_tools.rs
++++ b/codex-rs/core/src/context/world_state/top_level_tools.rs
+@@ -598,7 +598,7 @@ impl TopLevelToolsState {
+ pub(crate) struct IncrementalToolsUpdate<'a>(pub(crate) Cow<'a, str>);
+ 
+ impl IncrementalToolsUpdate<'_> {
+-    pub(crate) const KIND: &str = "tools.incremental_update";
++    pub(crate) const KIND: &'static str = "tools.incremental_update";
+ }
+ 
+ impl ContextualUserFragment for IncrementalToolsUpdate<'_> {
+diff --git a/codex-rs/feedback/src/lib.rs b/codex-rs/feedback/src/lib.rs
+index 63f2344..5c819f4 100644
+--- a/codex-rs/feedback/src/lib.rs
++++ b/codex-rs/feedback/src/lib.rs
+@@ -379,7 +379,12 @@ impl RingBuffer {
+             return;
+         }
+ 
+-        self.buf.retain_back(self.max - data.len());
++        // VecDeque::retain_back takes a predicate, not a count (this Rust version).
++        // Truncate from the front to keep only the trailing bytes that fit.
++        let keep = self.max - data.len();
++        if self.buf.len() > keep {
++            self.buf.drain(..self.buf.len() - keep);
++        }
+         self.buf.extend(data.iter().copied());
+     }
+ 
+diff --git a/codex-rs/utils/pty/src/win/conpty.rs b/codex-rs/utils/pty/src/win/conpty.rs
+index 26bc61a..58b31b2 100644
+--- a/codex-rs/utils/pty/src/win/conpty.rs
++++ b/codex-rs/utils/pty/src/win/conpty.rs
+@@ -79,7 +79,7 @@ impl RawConPty {
+     }
+ 
+     pub fn pseudoconsole_handle(&self) -> RawHandle {
+-        self.con.raw_handle()
++        self.con.raw_handle() as *mut std::ffi::c_void
+     }
+ 
+     pub fn into_handles(self) -> (PsuedoCon, FileDescriptor, FileDescriptor) {
+diff --git a/codex-rs/utils/pty/src/win/procthreadattr.rs b/codex-rs/utils/pty/src/win/procthreadattr.rs
+index 6b4726a..ceac86d 100644
+--- a/codex-rs/utils/pty/src/win/procthreadattr.rs
++++ b/codex-rs/utils/pty/src/win/procthreadattr.rs
+@@ -75,7 +75,7 @@ impl ProcThreadAttributeList {
+         unsafe {
+             self.update(
+                 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+-                con,
++                con as *mut std::ffi::c_void,
+                 mem::size_of::<HPCON>(),
+             )
+         }
+@@ -105,7 +105,7 @@ impl ProcThreadAttributeList {
+                 self.as_mut_ptr(),
+                 0,
+                 attribute,
+-                value,
++                value as *mut winapi::ctypes::c_void,
+                 size,
+                 ptr::null_mut(),
+                 ptr::null_mut(),

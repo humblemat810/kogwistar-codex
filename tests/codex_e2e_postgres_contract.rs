@@ -7,18 +7,15 @@
 
 mod postgres_common;
 
-use postgres_common::postgres_backend;
 use codex_protocol::ThreadId;
-use codex_thread_store::{
-    CreateThreadParams, ReadThreadParams, ThreadHistoryMode, ThreadMemoryMode,
-    ThreadPersistenceMetadata,
-};
 use codex_protocol::models::BaseInstructions;
-use codex_protocol::protocol::SessionSource;
-use kogwistar_codex::{
-    KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore,
+use codex_protocol::protocol::{SessionSource, ThreadHistoryMode, ThreadMemoryMode};
+use codex_thread_store::{
+    CreateThreadParams, ReadThreadParams, ThreadPersistenceMetadata, ThreadStore,
 };
+use kogwistar_codex::{KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore};
 use kogwistar_store::{GraphMutation, GraphRecord, GraphScope};
+use postgres_common::postgres_backend;
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -69,20 +66,19 @@ fn make_thread_params(thread_id: ThreadId) -> CreateThreadParams {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn thread_store_persists_and_recovers_across_fresh_postgres_instance() {
-    let store1 = postgres_backend().await;
+    let store1 = Arc::new(postgres_backend().await);
     let thread_store = KogwistarThreadStore::new(store1.clone(), workspace_id());
 
     let thread_id = ThreadId::from_u128(9001);
-    let result = thread_store.create_thread(make_thread_params(thread_id)).await;
-    assert!(
-        result.is_ok(),
-        "thread creation should succeed: {result:?}"
-    );
+    let result = thread_store
+        .create_thread(make_thread_params(thread_id))
+        .await;
+    assert!(result.is_ok(), "thread creation should succeed: {result:?}");
 
     drop(store1);
 
     // Recover via fresh instance 2
-    let store2 = postgres_backend().await;
+    let store2 = Arc::new(postgres_backend().await);
     let thread_store2 = KogwistarThreadStore::new(store2, workspace_id());
 
     let read_result = thread_store2
@@ -97,29 +93,29 @@ async fn thread_store_persists_and_recovers_across_fresh_postgres_instance() {
         "thread read should succeed: {read_result:?}"
     );
     let thread = read_result.unwrap();
-    assert_eq!(thread.id, thread_id);
+    assert_eq!(thread.thread_id, thread_id);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn attachment_store_persists_across_fresh_postgres_instance() {
-    let store1 = postgres_backend().await;
-    let attachment_store =
-        KogwistarAttachmentStore::new(store1.clone(), workspace_id());
+    let store1 = Arc::new(postgres_backend().await);
+    let attachment_store = KogwistarAttachmentStore::new(store1.clone(), workspace_id());
 
     use codex_attachment_store::{
-        AttachmentStore, UploadContent, UploadRequest, UploadResult,
+        AttachmentStore, ResolveRequest, UploadContent, UploadRequest, UploadResult,
     };
 
     let result = attachment_store
         .upload(UploadRequest {
-            thread_id: ThreadId::from_u128(9002),
+            thread_id: ThreadId::from_u128(9002).to_string(),
             ephemeral: false,
             content: UploadContent::Markdown {
                 file_name: "e2e.md".to_owned(),
                 tags: Default::default(),
                 content: "# E2E Test
 
-Persistent attachment.".to_owned(),
+Persistent attachment."
+                    .to_owned(),
             },
         })
         .await;
@@ -133,10 +129,16 @@ Persistent attachment.".to_owned(),
 
     drop(store1);
 
-    let store2 = postgres_backend().await;
+    let store2 = Arc::new(postgres_backend().await);
     let attachment_store2 = KogwistarAttachmentStore::new(store2, workspace_id());
 
-    let resolve_result = attachment_store2.resolve(&file_id).await;
+    let resolve_result = attachment_store2
+        .resolve(ResolveRequest {
+            file_id: &file_id,
+            tags: Default::default(),
+            download_url_ttl: None,
+        })
+        .await;
     assert!(
         resolve_result.is_ok(),
         "attachment resolve should succeed: {resolve_result:?}"
@@ -147,7 +149,7 @@ Persistent attachment.".to_owned(),
 async fn agent_graph_store_constructs_with_postgres_backend() {
     // Verify the graph store can be constructed with a PostgresStore backend
     // and that basic trait operations work
-    let store1 = postgres_backend().await;
+    let store1 = Arc::new(postgres_backend().await);
     let graph_store = KogwistarAgentGraphStore::new(store1.clone(), workspace_id());
 
     // The store should be functional (construction succeeded, no panic)
@@ -156,29 +158,25 @@ async fn agent_graph_store_constructs_with_postgres_backend() {
     drop(store1);
 
     // Fresh instance should also construct successfully
-    let store2 = postgres_backend().await;
+    let store2 = Arc::new(postgres_backend().await);
     let _graph_store2 = KogwistarAgentGraphStore::new(store2, workspace_id());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn all_three_stores_share_postgres_workspace_consistently() {
-    let store = postgres_backend().await;
+    let store = Arc::new(postgres_backend().await);
 
     // All three stores constructed from the same PostgresStore backend
     let thread_store = KogwistarThreadStore::new(store.clone(), workspace_id());
-    let attachment_store =
-        KogwistarAttachmentStore::new(store.clone(), workspace_id());
-    let graph_store =
-        KogwistarAgentGraphStore::new(store, workspace_id());
+    let attachment_store = KogwistarAttachmentStore::new(store.clone(), workspace_id());
+    let graph_store = KogwistarAgentGraphStore::new(store, workspace_id());
 
     // Verify thread store is functional
     let thread_id = ThreadId::from_u128(9005);
-    let create_result =
-        thread_store.create_thread(make_thread_params(thread_id)).await;
-    assert!(
-        create_result.is_ok(),
-        "thread create: {create_result:?}"
-    );
+    let create_result = thread_store
+        .create_thread(make_thread_params(thread_id))
+        .await;
+    assert!(create_result.is_ok(), "thread create: {create_result:?}");
 
     // Verify graph store is functional (construction succeeded)
     let _edges = graph_store;
@@ -191,7 +189,7 @@ async fn all_three_stores_share_postgres_workspace_consistently() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_schema_ensures_graph_tables() {
-    let store = postgres_backend().await;
+    let store = Arc::new(postgres_backend().await);
 
     // The store should have ensured schema including graph tables
     // Verify by attempting a graph mutation
@@ -212,8 +210,5 @@ async fn postgres_schema_ensures_graph_tables() {
         record,
     };
     let result = store.apply_graph_mutation(mutation).await;
-    assert!(
-        result.is_ok(),
-        "graph mutation should succeed: {result:?}"
-    );
+    assert!(result.is_ok(), "graph mutation should succeed: {result:?}");
 }

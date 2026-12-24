@@ -4,9 +4,24 @@ on:
   push:
   pull_request:
 
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: kogwistar
+          POSTGRES_DB: codex
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - name: Vendor Codex trait authority
@@ -27,3 +42,6 @@ jobs:
           CARGO_TARGET_DIR=target/parser-worker cargo clippy --manifest-path parser-worker/Cargo.toml -- -D warnings
       - name: Run contract tests
         run: cargo test --all-targets
+        env:
+          KOGWISTAR_POSTGRES_DSN: postgresql://postgres:kogwistar@localhost:5432/codex
+          KOGWISTAR_CODEX_PARSER_BIN: target/parser-worker/debug/kogwistar-codex-parser-worker

@@ -7312,8 +7312,8 @@ dependencies = [
  "chrono",
  "hmac 0.12.1",
  "kogwistar-agent 0.2.0",
- "kogwistar-runtime 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
+ "kogwistar-runtime",
+ "kogwistar-store",
  "regex",
  "serde",
  "serde_json",
@@ -7328,11 +7328,11 @@ dependencies = [
 [[package]]
 name = "kogwistar-agent"
 version = "0.2.0"
-source = "git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871#0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871"
+source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21#c4be5d6bad2727ed08cbd49a18838146fcf8ce21"
 dependencies = [
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
- "kogwistar-runtime 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
+ "kogwistar-contracts",
+ "kogwistar-runtime",
+ "kogwistar-store",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7360,7 +7360,8 @@ dependencies = [
  "codex-utils-model-facing-id",
  "http",
  "kogwistar-agent 0.1.0",
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-contracts",
+ "kogwistar-store",
  "kogwistar-store-memory",
  "kogwistar-store-postgres",
  "md5 0.7.0",
@@ -7374,20 +7375,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "uuid",
-]
-
-[[package]]
-name = "kogwistar-contracts"
-version = "0.2.0"
-source = "git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871#0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871"
-dependencies = [
- "hex",
- "ryu",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -7412,8 +7399,8 @@ source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed
 dependencies = [
  "blake2",
  "hex",
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-contracts",
+ "kogwistar-store",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -7426,24 +7413,10 @@ dependencies = [
 [[package]]
 name = "kogwistar-runtime"
 version = "0.2.0"
-source = "git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871#0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871"
-dependencies = [
- "hex",
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "web-time",
-]
-
-[[package]]
-name = "kogwistar-runtime"
-version = "0.2.0"
 source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21#c4be5d6bad2727ed08cbd49a18838146fcf8ce21"
 dependencies = [
  "hex",
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-contracts",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7454,21 +7427,9 @@ dependencies = [
 [[package]]
 name = "kogwistar-store"
 version = "0.2.0"
-source = "git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871#0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871"
-dependencies = [
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=0ccf2bb323d1bb1c5c1a6c4f1a0ecc2e83c01871)",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
-]
-
-[[package]]
-name = "kogwistar-store"
-version = "0.2.0"
 source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21#c4be5d6bad2727ed08cbd49a18838146fcf8ce21"
 dependencies = [
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-contracts",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -7480,10 +7441,10 @@ name = "kogwistar-store-memory"
 version = "0.2.0"
 source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21#c4be5d6bad2727ed08cbd49a18838146fcf8ce21"
 dependencies = [
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-contracts",
  "kogwistar-engine",
- "kogwistar-runtime 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-runtime",
+ "kogwistar-store",
  "serde_json",
 ]
 
@@ -7493,10 +7454,10 @@ version = "0.2.0"
 source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21#c4be5d6bad2727ed08cbd49a18838146fcf8ce21"
 dependencies = [
  "deadpool-postgres",
- "kogwistar-contracts 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-contracts",
  "kogwistar-engine",
- "kogwistar-runtime 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-runtime",
+ "kogwistar-store",
  "kogwistar-store-sql",
  "libc",
  "serde",
@@ -7511,7 +7472,7 @@ name = "kogwistar-store-sql"
 version = "0.2.0"
 source = "git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21#c4be5d6bad2727ed08cbd49a18838146fcf8ce21"
 dependencies = [
- "kogwistar-store 0.2.0 (git+https://github.com/humblemat810/kogwistar.git?rev=c4be5d6bad2727ed08cbd49a18838146fcf8ce21)",
+ "kogwistar-store",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

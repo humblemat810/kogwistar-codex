@@ -1,14 +1,15 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use codex_protocol::models::{ContentItem, ResponseItem};
 use codex_rollout::{ResponseItemEnvelope, RolloutItem};
 use codex_thread_store::{AppendThreadItemsParams, ThreadStore};
 use kogwistar_codex::{
-    HistoryEmbedder, HistoryMemoryError, KogwistarMemoryPipeline, KogwistarThreadStore,
-    LlmWikiMemoryClient,
+    HistoryEmbedder, HistoryMemoryError, KogwistarHistoryMemory, KogwistarMemoryPipeline,
+    KogwistarThreadStore, LlmWikiMemoryClient, MemoryAccessGate, MemoryPipelineError,
 };
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -378,5 +379,308 @@ async fn memory_pipeline_consolidates_duplicate_evidence_records() {
     );
     assert!(pipeline.consolidate_workspace().await.unwrap().is_empty());
     assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+struct DenyCaptureGate;
+
+#[async_trait]
+impl MemoryAccessGate for DenyCaptureGate {
+    async fn allowed(&self, _workspace_id: &str, operation: &str) -> bool {
+        operation != "capture"
+    }
+}
+
+struct AllowGate;
+
+#[async_trait]
+impl MemoryAccessGate for AllowGate {
+    async fn allowed(&self, _workspace_id: &str, _operation: &str) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn extraction_lease_and_idempotency_key_guard_duplicate_captures() {
+    let backend = common::backend();
+    let thread = common::thread_id(732);
+    let threads = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    threads
+        .create_thread(common::create_thread_params(thread))
+        .await
+        .unwrap();
+    threads
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::ResponseItem(ResponseItemEnvelope {
+                item: ResponseItem::Message {
+                    status: None,
+                    encrypted_content: None,
+                    id: None,
+                    role: "user".to_owned(),
+                    content: vec![ContentItem::InputText {
+                        text: "lease-guarded extraction".to_owned(),
+                    }],
+                    phase: None,
+                    internal_chat_message_metadata_passthrough: None,
+                },
+                metadata: None,
+            })],
+        })
+        .await
+        .unwrap();
+    let handler = MockMemoryHandler::default();
+    let calls = handler.calls.clone();
+    let (endpoint, server) = spawn_server(handler).await;
+    let client = LlmWikiMemoryClient::with_timeout(&endpoint, "secret-test", 1).unwrap();
+    let pipeline =
+        KogwistarMemoryPipeline::new(backend, "workspace-a", Arc::new(KeywordEmbedder), client);
+    assert!(
+        pipeline
+            .acquire_extraction_lease(thread, "worker-a", Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pipeline
+            .acquire_extraction_lease(thread, "worker-b", Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    pipeline
+        .release_extraction_lease(thread, "worker-a")
+        .await
+        .unwrap();
+    assert!(
+        pipeline
+            .acquire_extraction_lease(thread, "worker-b", Duration::from_millis(30))
+            .await
+            .unwrap()
+    );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        pipeline
+            .acquire_extraction_lease(thread, "worker-a", Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    pipeline
+        .release_extraction_lease(thread, "worker-a")
+        .await
+        .unwrap();
+
+    let first = pipeline
+        .extract_thread_idempotent(thread, "extract-key-1")
+        .await
+        .unwrap();
+    let second = pipeline
+        .extract_thread_idempotent(thread, "extract-key-1")
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first["status"], "captured");
+    let third = pipeline
+        .extract_thread_idempotent(thread, "extract-key-2")
+        .await
+        .unwrap();
+    assert_eq!(third["status"], "captured");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn consolidation_singleton_fence_rejects_concurrent_and_stale_owners() {
+    let review_records = json!({
+        "status": "ok",
+        "workspace_id": "workspace-a",
+        "enabled": true,
+        "records": [
+            {
+                "memory_id": "memory-old",
+                "session_id": "session-old",
+                "kind": "finding",
+                "statement": "Use Kogwistar",
+                "rationale": "old",
+                "confidence": "verified",
+                "evidence": [{"kind": "source_span", "source_document_id": "doc-old", "excerpt": "old"}],
+                "source_watermark": 1,
+                "created_at_ms": 1
+            },
+            {
+                "memory_id": "memory-new",
+                "session_id": "session-new",
+                "kind": "finding",
+                "statement": "use kogwistar",
+                "rationale": "new",
+                "confidence": "verified",
+                "evidence": [{"kind": "source_span", "source_document_id": "doc-new", "excerpt": "new"}],
+                "source_watermark": 2,
+                "created_at_ms": 2
+            }
+        ],
+        "count": 2
+    });
+    let handler = MockMemoryHandler {
+        review_records: Some(review_records),
+        ..MockMemoryHandler::default()
+    };
+    let calls = handler.calls.clone();
+    let (endpoint, server) = spawn_server(handler).await;
+    let client = LlmWikiMemoryClient::with_timeout(&endpoint, "secret-test", 1).unwrap();
+    let pipeline = KogwistarMemoryPipeline::new(
+        common::backend(),
+        "workspace-a",
+        Arc::new(KeywordEmbedder),
+        client,
+    );
+    assert!(
+        pipeline
+            .acquire_consolidation_fence("worker-1", Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pipeline
+            .acquire_consolidation_fence("worker-2", Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    let held = pipeline
+        .consolidate_workspace_fenced("worker-2", Duration::from_secs(60))
+        .await;
+    assert!(matches!(held, Err(MemoryPipelineError::FenceHeld)));
+    assert!(calls.lock().unwrap().is_empty());
+    pipeline
+        .release_consolidation_fence("worker-1")
+        .await
+        .unwrap();
+    assert!(
+        pipeline
+            .acquire_consolidation_fence("worker-2", Duration::from_millis(30))
+            .await
+            .unwrap()
+    );
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        pipeline
+            .acquire_consolidation_fence("worker-1", Duration::from_secs(60))
+            .await
+            .unwrap()
+    );
+    let consolidated = pipeline
+        .consolidate_workspace_fenced("worker-1", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(consolidated.len(), 1);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "memory_review");
+    assert_eq!(calls[1].0, "memory_capture");
+    drop(calls);
+    server.abort();
+}
+
+#[tokio::test]
+async fn memory_acl_gate_blocks_capture_and_deletion_tombstones_evidence() {
+    let backend = common::backend();
+    let thread = common::thread_id(731);
+    let threads = KogwistarThreadStore::new(backend.clone(), "workspace-a");
+    threads
+        .create_thread(common::create_thread_params(thread))
+        .await
+        .unwrap();
+    threads
+        .append_items(AppendThreadItemsParams {
+            thread_id: thread,
+            items: vec![RolloutItem::ResponseItem(ResponseItemEnvelope {
+                item: ResponseItem::Message {
+                    status: None,
+                    encrypted_content: None,
+                    id: None,
+                    role: "user".to_owned(),
+                    content: vec![ContentItem::InputText {
+                        text: "governed deletion evidence".to_owned(),
+                    }],
+                    phase: None,
+                    internal_chat_message_metadata_passthrough: None,
+                },
+                metadata: None,
+            })],
+        })
+        .await
+        .unwrap();
+
+    // A denied ACL gate must block capture before any wiki transport call.
+    let handler = MockMemoryHandler::default();
+    let calls = handler.calls.clone();
+    let (endpoint, server) = spawn_server(handler).await;
+    let client = LlmWikiMemoryClient::with_timeout(&endpoint, "secret-test", 1).unwrap();
+    let pipeline = KogwistarMemoryPipeline::new(
+        backend.clone(),
+        "workspace-a",
+        Arc::new(KeywordEmbedder),
+        client,
+    )
+    .with_gate(Arc::new(DenyCaptureGate));
+    let error = pipeline.extract_thread(thread).await.unwrap_err();
+    assert!(matches!(error, MemoryPipelineError::AccessDenied { .. }));
+    assert!(calls.lock().unwrap().is_empty());
+    server.abort();
+
+    // Index canonical evidence, then tombstone it and retract derived memories.
+    let memory =
+        KogwistarHistoryMemory::new(backend.clone(), "workspace-a", Arc::new(KeywordEmbedder));
+    memory.index_thread(thread).await.unwrap();
+    let evidence = memory.search("", Some(thread), 1, None).await.unwrap();
+    let node_id = evidence.evidence.first().unwrap().node_id.clone();
+
+    let review_records = json!({
+        "status": "ok",
+        "workspace_id": "workspace-a",
+        "enabled": true,
+        "records": [{
+            "memory_id": "memory-derived",
+            "session_id": thread.to_string(),
+            "kind": "finding",
+            "statement": "Use Kogwistar",
+            "confidence": "verified",
+            "evidence": [{
+                "kind": "source_span",
+                "source_document_id": node_id,
+                "excerpt": "evidence"
+            }],
+            "created_at_ms": 1
+        }],
+        "count": 1
+    });
+    let handler = MockMemoryHandler {
+        review_records: Some(review_records),
+        ..MockMemoryHandler::default()
+    };
+    let calls = handler.calls.clone();
+    let (endpoint, server) = spawn_server(handler).await;
+    let client = LlmWikiMemoryClient::with_timeout(&endpoint, "secret-test", 1).unwrap();
+    let pipeline =
+        KogwistarMemoryPipeline::new(backend, "workspace-a", Arc::new(KeywordEmbedder), client)
+            .with_gate(Arc::new(AllowGate));
+    pipeline.extract_thread(thread).await.unwrap();
+    assert_eq!(pipeline.tombstone_thread_evidence(thread).await.unwrap(), 1);
+    let evidence_after = pipeline
+        .memory()
+        .search("", Some(thread), 5, None)
+        .await
+        .unwrap();
+    assert!(evidence_after.evidence.is_empty());
+    let retracted = pipeline.retract_deleted_evidence_memories().await.unwrap();
+    assert_eq!(retracted.len(), 1);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].0, "memory_capture");
+    assert_eq!(calls[1].0, "memory_review");
+    assert_eq!(calls[2].0, "memory_capture");
+    assert_eq!(calls[2].1["lifecycle_status"], "tombstoned");
+    assert_eq!(calls[2].1["supersedes_memory_ids"][0], "memory-derived");
+    assert!(calls[2].1.get("memory_id").is_none());
+    drop(calls);
     server.abort();
 }
