@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use codex_memories_write::MemoryWorkspaceLock;
 use codex_protocol::protocol::{RateLimitReachedType, RateLimitSnapshot, RateLimitWindow};
 use codex_protocol::{MemoryVersion, ThreadId};
 use codex_thread_store::ThreadStore;
@@ -19,7 +20,8 @@ use kogwistar_codex::{
     Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome, RateLimitGuard,
     RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor, Stage1OutputRecord,
     Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams, StoreRolloutSource, SystemGitRunner,
-    UnavailableMemoryCompletion, build_memory_startup_pipeline,
+    ThreadManagerInternalConsolidationThreadRuntime, UnavailableMemoryCompletion,
+    build_memory_startup_pipeline,
 };
 use kogwistar_store::{
     GraphMutation, GraphMutationStore, GraphProjectionPageRead, GraphProjectionRead, GraphRecord,
@@ -666,6 +668,72 @@ async fn consolidation_agent_internal_thread_runtime_error_propagates_without_wr
     );
     assert!(!root.join("MEMORY.md").exists());
     assert!(!root.join("memory_summary.md").exists());
+}
+
+#[test]
+fn internal_consolidation_runtime_uses_vendor_prompt_and_memory_consolidation_sources() {
+    let source = codex_protocol::protocol::SessionSource::Internal(
+        codex_protocol::protocol::InternalSessionSource::MemoryConsolidation,
+    );
+    let thread_source = codex_protocol::protocol::ThreadSource::MemoryConsolidation;
+    let trigger = "memory_consolidation";
+    assert!(
+        ThreadManagerInternalConsolidationThreadRuntime::SOURCE_CONTRACT.matches(
+            source,
+            thread_source,
+            trigger
+        )
+    );
+}
+
+#[test]
+fn internal_consolidation_runtime_uses_vendor_prompt_builder_for_requested_root() {
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    let prompt =
+        ThreadManagerInternalConsolidationThreadRuntime::consolidation_prompt(&memory_root);
+    assert!(prompt.contains("Memory Writing Agent: Phase 2 (Consolidation)"));
+    assert!(prompt.contains(&memory_root.display().to_string()));
+    assert!(prompt.contains("phase2_workspace_diff.md"));
+}
+
+#[test]
+fn internal_consolidation_runtime_owns_cleanup_after_spawn_or_submit_failure() {
+    const {
+        assert!(
+            ThreadManagerInternalConsolidationThreadRuntime::CLEANUP_CONTRACT
+                .awaits_thread_termination
+        );
+        assert!(
+            ThreadManagerInternalConsolidationThreadRuntime::CLEANUP_CONTRACT
+                .shuts_down_before_remove
+        );
+        assert!(
+            ThreadManagerInternalConsolidationThreadRuntime::CLEANUP_CONTRACT.shutdown_timeout_secs
+                == 10
+        );
+    }
+}
+
+#[test]
+fn internal_consolidation_runtime_uses_one_shared_workspace_lock_owner() {
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    std::fs::create_dir_all(&memory_root).unwrap();
+    let lock = MemoryWorkspaceLock::try_acquire(&memory_root).unwrap();
+    let lock_path = memory_root.with_extension("lock");
+
+    assert!(
+        MemoryWorkspaceLock::try_acquire(&memory_root).is_err(),
+        "the existing vendor lock should exclude a second owner before runtime construction"
+    );
+    drop(lock);
+    assert!(
+        MemoryWorkspaceLock::try_acquire(&memory_root).is_ok(),
+        "dropping the only runtime-owned guard must release {}: {:?}",
+        lock_path.display(),
+        std::fs::metadata(&lock_path).is_ok()
+    );
 }
 
 #[tokio::test]

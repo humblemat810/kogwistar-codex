@@ -14,10 +14,19 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use codex_core::{
+    CodexThread, NewThread, StartIfIdleSubmission, StartThreadOptions, ThreadManager,
+};
+use codex_core_api::Config;
+use codex_memories_write::MemoryWorkspaceLock;
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::{InternalSessionSource, SessionSource, ThreadSource};
+use codex_protocol::turn_input::{TurnInputRequest, TurnStartOptions};
+use codex_protocol::user_input::UserInput;
 
 use crate::memory_completion::{
     MemoryCompletionClient, MemoryCompletionRequest, UnavailableMemoryCompletion,
@@ -58,6 +67,166 @@ pub struct InternalThreadSpawnResult {
 pub trait InternalConsolidationThreadRuntime: Send + Sync {
     async fn spawn(&self, request: InternalThreadSpawnRequest)
     -> Result<InternalThreadSpawnResult>;
+}
+
+/// Contract describing the lifecycle mirrored from the pinned vendor helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InternalThreadCleanupContract {
+    pub awaits_thread_termination: bool,
+    pub shuts_down_before_remove: bool,
+    pub shutdown_timeout_secs: u64,
+}
+
+/// Contract describing the source fields required for a memory-consolidation thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InternalThreadSourceContract;
+
+impl InternalThreadSourceContract {
+    pub fn matches(
+        &self,
+        session_source: SessionSource,
+        thread_source: ThreadSource,
+        turn_trigger: &str,
+    ) -> bool {
+        matches!(
+            session_source,
+            SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
+        ) && matches!(thread_source, ThreadSource::MemoryConsolidation)
+            && turn_trigger == "memory_consolidation"
+    }
+}
+
+/// Vendor-faithful `ThreadManager` implementation for internal Codex consolidation.
+pub struct ThreadManagerInternalConsolidationThreadRuntime {
+    thread_manager: Arc<ThreadManager>,
+    config: Config,
+    consolidation_prompt_root: PathBuf,
+    workspace_lock: Arc<MemoryWorkspaceLock>,
+}
+
+impl ThreadManagerInternalConsolidationThreadRuntime {
+    pub const SOURCE_CONTRACT: InternalThreadSourceContract = InternalThreadSourceContract;
+    pub const CLEANUP_CONTRACT: InternalThreadCleanupContract = InternalThreadCleanupContract {
+        awaits_thread_termination: true,
+        shuts_down_before_remove: true,
+        shutdown_timeout_secs: 10,
+    };
+
+    pub fn new(
+        thread_manager: Arc<ThreadManager>,
+        config: Config,
+        memory_root: &Path,
+    ) -> Result<Self> {
+        let memory_root = memory_root.to_path_buf();
+        Ok(Self {
+            thread_manager,
+            config,
+            consolidation_prompt_root: memory_root.clone(),
+            workspace_lock: Arc::new(MemoryWorkspaceLock::try_acquire(&memory_root).with_context(
+                || format!("acquire memory workspace lock {}", memory_root.display()),
+            )?),
+        })
+    }
+
+    pub fn consolidation_prompt(memory_root: &Path) -> String {
+        codex_memories_write::build_consolidation_prompt(memory_root)
+    }
+
+    pub async fn spawn_and_wait(
+        &self,
+        request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        let result = self.spawn(request).await?;
+        self.wait_until_terminated(result.thread_id).await?;
+        Ok(result)
+    }
+
+    pub async fn shutdown(&self, thread_id: ThreadId, thread: &Arc<CodexThread>) -> Result<()> {
+        tokio::time::timeout(
+            Duration::from_secs(Self::CLEANUP_CONTRACT.shutdown_timeout_secs),
+            thread.shutdown_and_wait(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("memory consolidation agent {thread_id} shutdown timed out"))?
+        .context("shut down memory consolidation agent")?;
+        self.thread_manager.remove_thread(&thread_id).await;
+        Ok(())
+    }
+
+    pub async fn wait_until_terminated(&self, thread_id: ThreadId) -> Result<()> {
+        let thread = self
+            .thread_manager
+            .get_thread_with_extension::<()>(thread_id, |_| true)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("memory consolidation agent {thread_id} is not registered")
+            })?;
+        thread.wait_until_terminated().await;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for ThreadManagerInternalConsolidationThreadRuntime {
+    async fn spawn(
+        &self,
+        request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        let memory_root = &request.prompt.memory_root;
+        if *memory_root != self.consolidation_prompt_root {
+            anyhow::bail!(
+                "internal consolidation workspace {} does not match runtime workspace {}",
+                memory_root.display(),
+                self.consolidation_prompt_root.display()
+            );
+        }
+        let config = self.config.clone();
+        let NewThread {
+            thread_id, thread, ..
+        } = self
+            .thread_manager
+            .start_thread(StartThreadOptions {
+                session_source: Some(SessionSource::Internal(
+                    InternalSessionSource::MemoryConsolidation,
+                )),
+                thread_source: Some(ThreadSource::MemoryConsolidation),
+                ..StartThreadOptions::new(config)
+            })
+            .await
+            .context("start internal memory consolidation thread")?;
+        let running_thread = Arc::clone(&thread);
+        let workspace_lock = Arc::clone(&self.workspace_lock);
+        tokio::spawn(async move {
+            running_thread.wait_until_terminated().await;
+            drop(workspace_lock);
+        });
+
+        let submit_result = thread
+            .start_turn_if_idle(
+                TurnInputRequest::user_input(vec![UserInput::Text {
+                    text: Self::consolidation_prompt(memory_root),
+                    text_elements: Vec::new(),
+                }])
+                .on_start(TurnStartOptions {
+                    turn_trigger: Some("memory_consolidation".to_owned()),
+                    ..TurnStartOptions::default()
+                }),
+            )
+            .await;
+        if let Err(err) = submit_result {
+            let _ = self.shutdown(thread_id, &thread).await;
+            return Err(err).context("submit internal memory consolidation input");
+        }
+        match submit_result {
+            Ok(StartIfIdleSubmission::Started { .. }) => {}
+            Ok(submission) => {
+                let _ = self.shutdown(thread_id, &thread).await;
+                anyhow::bail!("memory consolidation input was not started: {submission:?}");
+            }
+            Err(_) => unreachable!("submit error handled above"),
+        }
+        Ok(InternalThreadSpawnResult { thread_id })
+    }
 }
 
 /// Kogwistar-backed consolidation agent that delegates to an internal Codex

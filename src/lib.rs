@@ -67,7 +67,9 @@ pub use memory_completion::{
 };
 pub use memory_consolidation_agent::{
     ConsolidationAgentRunner, ConsolidationThreadPrompt, InternalConsolidationAgentRunner,
-    InternalConsolidationThreadRuntime, InternalThreadSpawnRequest, InternalThreadSpawnResult,
+    InternalConsolidationThreadRuntime, InternalThreadCleanupContract,
+    InternalThreadSourceContract, InternalThreadSpawnRequest, InternalThreadSpawnResult,
+    ThreadManagerInternalConsolidationThreadRuntime,
 };
 pub use memory_git_workspace::{GitMemoryWorkspace, GitRunner, SystemGitRunner};
 pub use memory_jobs::{

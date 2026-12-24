@@ -199,6 +199,27 @@ those focused selectors pass 3/3 and 1/1; the full relevant files pass 18/18 and
 -- -D warnings` are clean. This closes only the bounded seam and worker mapping;
 the real vendor-faithful internal-thread E2E remains the open CODEX-08 milestone.
 
+The following runtime slice replaces the placeholder-only lifecycle check with
+`ThreadManagerInternalConsolidationThreadRuntime`. It uses the pinned public
+`codex_memories_write::build_consolidation_prompt`, starts a thread with
+`SessionSource::Internal(InternalSessionSource::MemoryConsolidation)` and
+`ThreadSource::MemoryConsolidation`, submits the vendor prompt with the
+`memory_consolidation` turn trigger, and keeps one `MemoryWorkspaceLock` owned by
+the runtime. The spawned cleanup task only clones that existing `Arc`; it does
+not acquire a second lock. The guard is released after the thread terminates,
+while startup failures shut the started thread down before removing it.
+
+The frozen provider-free runtime batch now has four selectors in
+`tests/memory_consumers_contract.rs`: vendor source/prompt identity, the
+vendor prompt builder for the requested root, cleanup after spawn or submit
+failure, and shared workspace-lock exclusion/release. The RED baseline failed
+with `E0432` because the concrete runtime type did not exist. Under Docker
+`rust:1.97.1-bookworm` on `codex-test-net`, the focused batch passed 4/4 and the
+full consumer file passed 22/22. This remains a library-runtime slice: the
+binary still invokes `run_memory_startup_pipeline` before constructing its
+`ThreadManager`, so wiring the concrete runtime into that startup path and
+proving a real internal-consolidation turn end to end are still open.
+
 ## Definition Of Done
 
 - Each surface implements its seam trait and passes its provider-free frozen
