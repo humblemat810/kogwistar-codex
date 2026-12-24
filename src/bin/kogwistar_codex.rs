@@ -74,11 +74,13 @@ use codex_core_api::load_config_toml_with_layer_stack;
 use codex_core_api::resolve_bootstrap_respect_system_proxy;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
+use codex_login::default_client::originator;
+use codex_model_provider::create_model_provider;
 use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
 use kogwistar_codex::{
     KogwistarAgentGraphStore, KogwistarAttachmentStore, KogwistarThreadStore, MemoryConsumerModels,
-    MemoryStartupConsumerLimits, MemoryStartupParams, StoreRolloutSource,
-    UnavailableMemoryCompletion, build_memory_startup_pipeline,
+    MemoryStartupConsumerLimits, MemoryStartupParams, ModelModelProviderClient, StoreRolloutSource,
+    build_memory_startup_pipeline,
 };
 use kogwistar_contracts::GraphModelEnvelope;
 use kogwistar_store::{
@@ -275,8 +277,6 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         Arc::new(KogwistarBackend::InMemory(InMemoryStore::default()))
     };
 
-    run_memory_startup_pipeline(&config, &backend, &workspace_id).await;
-
     let auth_manager =
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
@@ -296,6 +296,14 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         .await?,
     );
     let installation_id = resolve_installation_id(&config.codex_home).await?;
+    run_memory_startup_pipeline(
+        &config,
+        &backend,
+        &workspace_id,
+        &auth_manager,
+        &installation_id,
+    )
+    .await;
     let user_instructions_provider = Arc::new(CodexHomeUserInstructionsProvider::new(
         config.codex_home.clone(),
     ));
@@ -375,22 +383,34 @@ const DEFAULT_MEMORY_CONSOLIDATION_MODEL: &str = "gpt-6.1-terra";
 /// disabled `MemoryTool` feature skip the pipeline, and this binary always
 /// runs as a root `exec` source. The pipeline is spawned as a background
 /// task and awaited so the outcome is logged before the one-shot process
-/// exits. The completion client is the ADR-002 placeholder until the
-/// provider-backed client lands with the CODEX-08 E2E milestone, so claimed
-/// stage-1 jobs fail through their vendor failure paths instead of
-/// producing memories.
+/// exits. Completions stream through the CODEX-08 auth-bound
+/// [`ModelModelProviderClient`] over the configured model provider, so
+/// claimed stage-1 jobs produce memories through the vendor `ModelProvider`
+/// path instead of failing through the placeholder client.
 async fn run_memory_startup_pipeline(
     config: &Config,
     backend: &Arc<KogwistarBackend>,
     workspace_id: &str,
+    auth_manager: &Arc<AuthManager>,
+    installation_id: &str,
 ) {
     if config.ephemeral || !config.features.enabled(Feature::MemoryTool) {
         return;
     }
-    tracing::warn!(
-        "memory startup wiring uses the placeholder completion client; \
-stage-1 extractions will fail until a provider-backed client is wired"
+    tracing::info!("memory startup pipeline uses the auth-bound model provider client");
+    let provider = create_model_provider(
+        config.model_provider.clone(),
+        Some(Arc::clone(auth_manager)),
     );
+    let completion = Arc::new(ModelModelProviderClient::new(
+        provider,
+        Some(Arc::clone(auth_manager)),
+        installation_id.to_owned(),
+        originator().value,
+        SessionSource::Exec,
+        config.http_client_factory(),
+        config.workspace_routing_context(),
+    ));
     let memory_root = config
         .codex_home
         .to_path_buf()
@@ -399,7 +419,7 @@ stage-1 extractions will fail until a provider-backed client is wired"
         Arc::clone(backend),
         workspace_id.to_owned(),
         memory_root,
-        Arc::new(UnavailableMemoryCompletion),
+        completion,
         Arc::new(StoreRolloutSource::new(
             Arc::clone(backend),
             workspace_id.to_owned(),

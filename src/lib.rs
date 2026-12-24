@@ -21,6 +21,7 @@ mod memory_completion;
 mod memory_consolidation_agent;
 mod memory_git_workspace;
 mod memory_jobs;
+mod memory_model_provider;
 mod memory_phase1_worker;
 mod memory_phase2_worker;
 mod memory_pipeline;
@@ -68,6 +69,7 @@ pub use memory_jobs::{
     KogwistarMemoryJobs, Phase2JobRecord, Stage1JobRecord, Stage1OutputRecord, Stage1StartupClaim,
     Stage1StartupClaimParams,
 };
+pub use memory_model_provider::ModelModelProviderClient;
 pub use memory_phase1_worker::{
     Phase1Worker, Stage1Extraction, Stage1Extractor, Stage1RunSummary, Stage1WorkerParams,
 };
