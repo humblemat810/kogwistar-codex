@@ -67,6 +67,9 @@ pub struct InternalThreadSpawnResult {
 pub trait InternalConsolidationThreadRuntime: Send + Sync {
     async fn spawn(&self, request: InternalThreadSpawnRequest)
     -> Result<InternalThreadSpawnResult>;
+
+    /// Wait until the spawned internal thread has reached its terminal lifecycle state.
+    async fn wait_until_terminated(&self, thread_id: ThreadId) -> Result<()>;
 }
 
 /// Contract describing the lifecycle mirrored from the pinned vendor helper.
@@ -227,6 +230,11 @@ impl InternalConsolidationThreadRuntime for ThreadManagerInternalConsolidationTh
         }
         Ok(InternalThreadSpawnResult { thread_id })
     }
+
+    async fn wait_until_terminated(&self, thread_id: ThreadId) -> Result<()> {
+        ThreadManagerInternalConsolidationThreadRuntime::wait_until_terminated(self, thread_id)
+            .await
+    }
 }
 
 /// Kogwistar-backed consolidation agent that delegates to an internal Codex
@@ -255,10 +263,14 @@ impl Phase2AgentRunner for InternalConsolidationAgentRunner {
         if !heartbeat.beat().await? {
             return Ok(Phase2AgentStatus::Errored);
         }
-        self.runtime
+        let spawned = self
+            .runtime
             .spawn(InternalThreadSpawnRequest {
                 prompt: self.prompt.clone(),
             })
+            .await?;
+        self.runtime
+            .wait_until_terminated(spawned.thread_id)
             .await?;
         Ok(Phase2AgentStatus::Completed)
     }

@@ -220,6 +220,23 @@ binary still invokes `run_memory_startup_pipeline` before constructing its
 `ThreadManager`, so wiring the concrete runtime into that startup path and
 proving a real internal-consolidation turn end to end are still open.
 
+The CODEX-08 completion-ordering slice freezes two provider-free selectors in
+`tests/memory_consumers_contract.rs`:
+`internal_consolidation_agent_runner_waits_for_thread_completion` and
+`internal_consolidation_agent_runner_spawn_error_propagates`. The first gates
+the runtime's terminal-state wait and fails if the runner reports completion
+immediately after spawn; the second proves a spawn error propagates instead of
+becoming `Completed`. Under Docker `rust:1.97.1-bookworm` on `codex-test-net`,
+the focused batch passed 2/2, `cargo test --test memory_consumers_contract`
+passed 24/24, and `cargo test --test phase2_worker_contract` passed 5/5. Host
+`cargo fmt --check` passed. The Docker image does not include Clippy, so the
+independent host Clippy check is run separately before commit.
+The repository-wide Docker `cargo test --all-targets` attempt did not reach the
+test phase: linking an unrelated test binary failed with `ld terminated with
+signal 7 [Bus error]`, and the subsequent rerun could not create its container
+root because the Docker filesystem was full. The changed memory-consumer and
+phase-2 contracts were re-verified as above.
+
 ## Definition Of Done
 
 - Each surface implements its seam trait and passes its provider-free frozen

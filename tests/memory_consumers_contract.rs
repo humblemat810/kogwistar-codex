@@ -2,6 +2,7 @@ mod common;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -13,15 +14,15 @@ use codex_protocol::{MemoryVersion, ThreadId};
 use codex_thread_store::ThreadStore;
 use kogwistar_codex::{
     BackendRateLimitGuard, BackendRateLimitSource, ConsolidationAgentRunner,
-    ConsolidationThreadPrompt, GitMemoryWorkspace, InternalConsolidationThreadRuntime,
-    InternalThreadSpawnRequest, InternalThreadSpawnResult, KogwistarMemoryJobs,
-    KogwistarThreadStore, MemoryCompletionClient, MemoryCompletionRequest, MemoryConsumerModels,
-    MemoryStartupConsumerLimits, MemoryStartupOutcome, MemoryStartupParams, Phase1Worker,
-    Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome, RateLimitGuard,
-    RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor, Stage1OutputRecord,
-    Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams, StoreRolloutSource, SystemGitRunner,
-    ThreadManagerInternalConsolidationThreadRuntime, UnavailableMemoryCompletion,
-    build_memory_startup_pipeline,
+    ConsolidationThreadPrompt, GitMemoryWorkspace, InternalConsolidationAgentRunner,
+    InternalConsolidationThreadRuntime, InternalThreadSpawnRequest, InternalThreadSpawnResult,
+    KogwistarMemoryJobs, KogwistarThreadStore, MemoryCompletionClient, MemoryCompletionRequest,
+    MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupOutcome, MemoryStartupParams,
+    Phase1Worker, Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome,
+    RateLimitGuard, RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor,
+    Stage1OutputRecord, Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams,
+    StoreRolloutSource, SystemGitRunner, ThreadManagerInternalConsolidationThreadRuntime,
+    UnavailableMemoryCompletion, build_memory_startup_pipeline,
 };
 use kogwistar_store::{
     GraphMutation, GraphMutationStore, GraphProjectionPageRead, GraphProjectionRead, GraphRecord,
@@ -231,9 +232,63 @@ impl InternalConsolidationThreadRuntime for RecordingInternalThreadRuntime {
             thread_id: thread_id(3230),
         })
     }
+
+    async fn wait_until_terminated(&self, _thread_id: ThreadId) -> Result<()> {
+        Ok(())
+    }
 }
 
 struct FailingInternalThreadRuntime;
+
+struct GatedInternalThreadRuntime {
+    calls: AtomicUsize,
+    terminated_calls: AtomicUsize,
+    spawn_completed: AtomicBool,
+    termination_completed: AtomicBool,
+}
+
+impl GatedInternalThreadRuntime {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            terminated_calls: AtomicUsize::new(0),
+            spawn_completed: AtomicBool::new(false),
+            termination_completed: AtomicBool::new(false),
+        }
+    }
+
+    async fn wait_for_termination(&self) {
+        while self.terminated_calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn complete(&self) {
+        self.spawn_completed.store(true, Ordering::SeqCst);
+        self.termination_completed.store(true, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for GatedInternalThreadRuntime {
+    async fn spawn(
+        &self,
+        _request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(InternalThreadSpawnResult {
+            thread_id: thread_id(3260),
+        })
+    }
+    async fn wait_until_terminated(&self, _thread_id: ThreadId) -> Result<()> {
+        if self.terminated_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            while !self.termination_completed.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(())
+    }
+}
 
 #[async_trait]
 impl InternalConsolidationThreadRuntime for FailingInternalThreadRuntime {
@@ -242,6 +297,10 @@ impl InternalConsolidationThreadRuntime for FailingInternalThreadRuntime {
         _request: InternalThreadSpawnRequest,
     ) -> Result<InternalThreadSpawnResult> {
         Err(anyhow!("internal thread spawn failed"))
+    }
+
+    async fn wait_until_terminated(&self, _thread_id: ThreadId) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -668,6 +727,62 @@ async fn consolidation_agent_internal_thread_runtime_error_propagates_without_wr
     );
     assert!(!root.join("MEMORY.md").exists());
     assert!(!root.join("memory_summary.md").exists());
+}
+
+#[tokio::test]
+async fn internal_consolidation_agent_runner_waits_for_thread_completion() {
+    let dir = TempDir::new().unwrap();
+    let runtime = Arc::new(GatedInternalThreadRuntime::new());
+    let agent = InternalConsolidationAgentRunner::new(dir.path().join("memories"), runtime.clone());
+
+    let run = tokio::spawn(async move {
+        agent
+            .run(&[], Arc::new(AlwaysOwnedHeartbeat))
+            .await
+            .unwrap()
+    });
+    while runtime.calls.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(runtime.calls.load(Ordering::SeqCst), 1);
+    if run.is_finished() {
+        panic!(
+            "runner returned before observing internal thread completion: {}",
+            run.await.unwrap_err()
+        );
+    }
+    runtime.wait_for_termination().await;
+    runtime.complete();
+
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), run)
+            .await
+            .expect("runner did not observe completed thread")
+            .unwrap(),
+        Phase2AgentStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn internal_consolidation_agent_runner_spawn_error_propagates() {
+    let dir = TempDir::new().unwrap();
+    let agent = InternalConsolidationAgentRunner::new(
+        dir.path().join("memories"),
+        Arc::new(FailingInternalThreadRuntime),
+    );
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        agent.run(&[], Arc::new(AlwaysOwnedHeartbeat)),
+    )
+    .await
+    .expect("spawn error did not return")
+    .unwrap_err();
+
+    assert!(
+        result.to_string().contains("internal thread spawn failed"),
+        "unexpected error: {result}"
+    );
 }
 
 #[test]
