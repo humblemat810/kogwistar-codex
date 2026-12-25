@@ -924,7 +924,7 @@ async fn internal_consolidation_config_is_ephemeral_workspace_write_and_recursio
     );
     assert_eq!(
         internal.permissions.workspace_roots(),
-        [abs_memory_root.clone()]
+        std::slice::from_ref(&abs_memory_root)
     );
     assert!(matches!(
         internal.permissions.permission_profile(),

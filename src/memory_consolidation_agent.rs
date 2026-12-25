@@ -423,7 +423,7 @@ pub fn build_internal_consolidation_config(
         codex_protocol::models::PermissionProfile::Managed { .. }
     ) {
         codex_protocol::models::PermissionProfile::workspace_write_with(
-            &[abs_memory_root.clone()],
+            std::slice::from_ref(&abs_memory_root),
             NetworkSandboxPolicy::Restricted,
             true,
             true,
