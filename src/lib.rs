@@ -69,7 +69,7 @@ pub use memory_consolidation_agent::{
     ConsolidationAgentRunner, ConsolidationThreadPrompt, InternalConsolidationAgentRunner,
     InternalConsolidationThreadRuntime, InternalThreadCleanupContract,
     InternalThreadSourceContract, InternalThreadSpawnRequest, InternalThreadSpawnResult,
-    ThreadManagerInternalConsolidationThreadRuntime,
+    ThreadManagerInternalConsolidationThreadRuntime, build_internal_consolidation_config,
 };
 pub use memory_git_workspace::{GitMemoryWorkspace, GitRunner, SystemGitRunner};
 pub use memory_jobs::{

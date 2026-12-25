@@ -81,7 +81,7 @@ use kogwistar_codex::{
     InternalConsolidationAgentRunner, KogwistarAgentGraphStore, KogwistarAttachmentStore,
     KogwistarThreadStore, MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupParams,
     ModelModelProviderClient, StoreRolloutSource, ThreadManagerInternalConsolidationThreadRuntime,
-    build_memory_startup_pipeline, history_summary,
+    build_internal_consolidation_config, build_memory_startup_pipeline, history_summary,
 };
 use kogwistar_contracts::GraphModelEnvelope;
 use kogwistar_store::{
@@ -340,7 +340,8 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         &installation_id,
         Arc::clone(&thread_manager),
     )
-    .await;
+    .await
+    .context("run memory startup pipeline")?;
 
     let NewThread {
         thread_id, thread, ..
@@ -389,9 +390,9 @@ async fn run_memory_startup_pipeline(
     auth_manager: &Arc<AuthManager>,
     installation_id: &str,
     thread_manager: Arc<ThreadManager>,
-) {
+) -> anyhow::Result<()> {
     if config.ephemeral || !config.features.enabled(Feature::MemoryTool) {
-        return;
+        return Ok(());
     }
     tracing::info!("memory startup pipeline uses the auth-bound model provider client");
     let provider = create_model_provider(
@@ -411,12 +412,24 @@ async fn run_memory_startup_pipeline(
         .codex_home
         .to_path_buf()
         .join(config.memories.version.directory_name());
+    let consolidation_model = config
+        .memories
+        .consolidation_model
+        .clone()
+        .unwrap_or_else(|| DEFAULT_MEMORY_CONSOLIDATION_MODEL.to_owned());
+    let internal_config = build_internal_consolidation_config(
+        config,
+        &memory_root,
+        &consolidation_model,
+        &config.memories.consolidation_service_tier,
+    )
+    .context("build internal consolidation config")?;
     let phase2_agent: Arc<dyn kogwistar_codex::Phase2AgentRunner> =
         Arc::new(InternalConsolidationAgentRunner::new(
             memory_root.clone(),
             Arc::new(ThreadManagerInternalConsolidationThreadRuntime::new(
                 thread_manager,
-                config.clone(),
+                internal_config,
                 &memory_root,
             )),
         ));
@@ -467,6 +480,8 @@ async fn run_memory_startup_pipeline(
         Ok(Err(err)) => tracing::warn!("memory startup pipeline failed: {err:?}"),
         Err(err) => tracing::warn!("memory startup pipeline task failed: {err}"),
     }
+
+    Ok(())
 }
 
 async fn new_config(

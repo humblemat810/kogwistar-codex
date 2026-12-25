@@ -22,7 +22,8 @@ use kogwistar_codex::{
     RateLimitGuard, RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor,
     Stage1OutputRecord, Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams,
     StoreRolloutSource, SystemGitRunner, ThreadManagerInternalConsolidationThreadRuntime,
-    UnavailableMemoryCompletion, build_memory_startup_pipeline,
+    UnavailableMemoryCompletion, build_internal_consolidation_config,
+    build_memory_startup_pipeline,
 };
 use kogwistar_store::{
     GraphMutation, GraphMutationStore, GraphProjectionPageRead, GraphProjectionRead, GraphRecord,
@@ -877,6 +878,76 @@ fn internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_
         MemoryWorkspaceLock::try_acquire(&memory_root).is_ok(),
         "the workspace lock is released by its existing owner"
     );
+}
+
+#[tokio::test]
+async fn internal_consolidation_config_is_ephemeral_workspace_write_and_recursion_disabled() {
+    let dir = TempDir::new().unwrap();
+    let codex_home = dir.path().join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let memory_root = codex_home.join("memories");
+    std::fs::create_dir_all(&memory_root).unwrap();
+    let abs_memory_root =
+        codex_core_api::AbsolutePathBuf::from_absolute_path(&memory_root).unwrap();
+
+    let config = codex_core::config::ConfigBuilder::default()
+        .codex_home(codex_home)
+        .without_project_context()
+        .loader_overrides(codex_core::config::LoaderOverrides::without_managed_config_for_tests())
+        .build()
+        .await
+        .unwrap();
+
+    let internal = build_internal_consolidation_config(
+        &config,
+        &memory_root,
+        "consolidation-model",
+        "default",
+    )
+    .unwrap();
+
+    assert_eq!(internal.cwd, abs_memory_root);
+    assert_eq!(
+        internal.workspace_roots,
+        vec![codex_core_api::AbsolutePathBuf::from_absolute_path(&memory_root).unwrap()]
+    );
+    assert!(internal.workspace_roots_explicit);
+    assert!(internal.ephemeral);
+    assert!(!internal.memories.generate_memories);
+    assert!(!internal.memories.use_memories);
+    assert!(internal.notify.is_none());
+    assert!(!internal.include_apps_instructions);
+    assert!(internal.mcp_servers.is_empty());
+    assert_eq!(
+        *internal.permissions.approval_policy.get(),
+        codex_protocol::protocol::AskForApproval::Never
+    );
+    assert_eq!(
+        internal.permissions.workspace_roots(),
+        [abs_memory_root.clone()]
+    );
+    assert!(matches!(
+        internal.permissions.permission_profile(),
+        codex_protocol::models::PermissionProfile::Managed {
+            network: codex_protocol::permissions::NetworkSandboxPolicy::Restricted,
+            ..
+        }
+    ));
+    assert!(!internal.features.enabled(codex_core_api::Feature::Collab));
+    assert!(
+        !internal
+            .features
+            .enabled(codex_core_api::Feature::MemoryTool)
+    );
+    assert!(!internal.features.enabled(codex_core_api::Feature::Apps));
+    assert!(!internal.features.enabled(codex_core_api::Feature::Plugins));
+    assert!(
+        !internal
+            .features
+            .enabled(codex_core_api::Feature::SkillMcpDependencyInstall)
+    );
+    assert_eq!(internal.model.as_deref(), Some("consolidation-model"));
+    assert_eq!(internal.service_tier.as_deref(), Some("default"));
 }
 
 #[tokio::test]

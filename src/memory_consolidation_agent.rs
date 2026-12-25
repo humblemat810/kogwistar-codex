@@ -377,3 +377,93 @@ fn write_artifacts(root: &Path, memory_body: &str) -> Result<()> {
     .with_context(|| format!("write memory summary artifact {}", summary_path.display()))?;
     Ok(())
 }
+
+/// Builds the locked-down config for the internal consolidation thread,
+/// mirroring the vendor `get_config` in `memories/write`.
+///
+/// The returned config is ephemeral, scoped to `memory_root`, disables
+/// recursive memory generation/use, strips MCP servers, disables interactive
+/// approval, and restricts the network sandbox. Features that are not needed
+/// for consolidation (`Collab`, `MemoryTool`, `Apps`, `Plugins`,
+/// `SkillMcpDependencyInstall`) are disabled.
+pub fn build_internal_consolidation_config(
+    config: &Config,
+    memory_root: &Path,
+    consolidation_model: &str,
+    service_tier: &str,
+) -> Result<Config> {
+    use codex_core_api::AbsolutePathBuf;
+    use codex_core_api::Constrained;
+    use codex_protocol::openai_models::ReasoningEffort;
+    use codex_protocol::permissions::NetworkSandboxPolicy;
+    use codex_protocol::protocol::AskForApproval;
+
+    let mut internal = config.clone();
+
+    let abs_memory_root = AbsolutePathBuf::from_absolute_path(memory_root)
+        .with_context(|| format!("resolve memory root {}", memory_root.display()))?;
+    internal.cwd = abs_memory_root.clone();
+    internal.workspace_roots = vec![abs_memory_root.clone()];
+    internal.workspace_roots_explicit = true;
+
+    internal.ephemeral = true;
+    internal.memories.generate_memories = false;
+    internal.memories.use_memories = false;
+    internal.notify = None;
+    internal.include_apps_instructions = false;
+    internal.mcp_servers = Constrained::allow_only(std::collections::HashMap::new());
+    internal.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);
+
+    // Preserve parent permission profile semantics:
+    // Managed -> workspace-write + restricted network on memory_root.
+    // Disabled/External -> preserve as-is.
+    let parent_profile = internal.permissions.permission_profile().clone();
+    let new_profile = if matches!(
+        parent_profile,
+        codex_protocol::models::PermissionProfile::Managed { .. }
+    ) {
+        codex_protocol::models::PermissionProfile::workspace_write_with(
+            &[abs_memory_root.clone()],
+            NetworkSandboxPolicy::Restricted,
+            true,
+            true,
+        )
+    } else {
+        parent_profile
+    };
+    internal
+        .permissions
+        .set_permission_profile(new_profile)
+        .context("apply internal consolidation permission profile")?;
+    internal
+        .permissions
+        .set_workspace_roots(vec![abs_memory_root]);
+
+    // Disable features not needed for consolidation.
+    internal
+        .features
+        .disable(codex_core_api::Feature::Collab)
+        .context("disable collaboration for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::MemoryTool)
+        .context("disable memory tool for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::Apps)
+        .context("disable apps for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::Plugins)
+        .context("disable plugins for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::SkillMcpDependencyInstall)
+        .context("disable skill MCP dependency installation")?;
+
+    internal.model = Some(consolidation_model.to_owned());
+    internal.service_tier = Some(service_tier.to_owned());
+    internal.model_reasoning_effort = Some(ReasoningEffort::Medium);
+
+    Ok(internal)
+}

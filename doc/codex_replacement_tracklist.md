@@ -538,6 +538,29 @@ prepare/sync/validate/reset locking and cleanup. `cargo fmt --check` and
 `cargo clippy --all-targets -- -D warnings` passed in Docker. This does not yet
 prove a real provider-backed internal Codex consolidation turn end to end.
 
+The CODEX-08 provider-backed E2E slice freezes six observable assertions in
+`scripts/test-kogwistar-codex-core.ps1` before implementation:
+
+1. `startup_gate_open`: the isolated binary reports the memory pipeline gate
+   open and constructs the concrete internal-thread runner.
+2. `durable_rollout_claimed`: an old eligible rollout is discovered and claimed
+   from durable Kogwistar history.
+3. `internal_thread_started`: the real runtime starts a thread with
+   `SessionSource::Internal(MemoryConsolidation)`,
+   `ThreadSource::MemoryConsolidation`, and the `memory_consolidation` trigger.
+4. `memory_artifacts_valid`: the agent produces non-empty `MEMORY.md` and a
+   `memory_summary.md` whose first line is exactly `v1`.
+5. `internal_thread_terminated`: the worker observes the spawned thread reach
+   its terminal lifecycle state.
+6. `internal_history_durable`: a fresh Kogwistar-backed reader observes the
+   internal thread with persisted history.
+
+Baseline before the implementation slice: 0/6, 6 unrun. The existing binary
+reported only the final root-thread `kogwistar.history` summary and tracing
+warnings, so it exposed neither the internal thread identity nor the concrete
+startup-pipeline result. The live runner therefore cannot currently distinguish
+a completed phase-2 thread from a skipped or lightweight fallback.
+
 Validation: `cargo test --all-targets` passed 74/74 frozen selectors on Linux
 with Rust 1.100.1. `cargo fmt --check` and
 `cargo clippy --all-targets -- -D warnings` also passed. The 74-test batch
