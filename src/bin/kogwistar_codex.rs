@@ -76,12 +76,17 @@ use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_login::default_client::originator;
 use codex_model_provider::create_model_provider;
-use codex_thread_store::{LoadThreadHistoryParams, ThreadStore};
+use codex_protocol::ThreadId;
+use codex_rollout::RolloutItem;
+use codex_thread_store::{
+    LoadThreadHistoryParams, ThreadMetadataPatch, ThreadStore, UpdateThreadMetadataParams,
+};
 use kogwistar_codex::{
     InternalConsolidationAgentRunner, KogwistarAgentGraphStore, KogwistarAttachmentStore,
-    KogwistarThreadStore, MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupParams,
-    ModelModelProviderClient, StoreRolloutSource, ThreadManagerInternalConsolidationThreadRuntime,
-    build_internal_consolidation_config, build_memory_startup_pipeline, history_summary,
+    KogwistarThreadStore, MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupOutcome,
+    MemoryStartupParams, ModelModelProviderClient, StoreRolloutSource,
+    ThreadManagerInternalConsolidationThreadRuntime, build_internal_consolidation_config,
+    build_memory_startup_pipeline, emit_e2e_event, history_summary,
 };
 use kogwistar_contracts::GraphModelEnvelope;
 use kogwistar_store::{
@@ -91,6 +96,7 @@ use kogwistar_store::{
 };
 use kogwistar_store_memory::InMemoryStore;
 use kogwistar_store_postgres::{GraphTableNames, PostgresStore};
+use serde_json::json;
 
 enum KogwistarBackend {
     InMemory(InMemoryStore),
@@ -228,6 +234,18 @@ struct Args {
     /// Prompt text. If omitted, the prompt is read from piped stdin.
     #[arg(value_name = "PROMPT", num_args = 0.., trailing_var_arg = true)]
     prompt: Vec<String>,
+
+    /// Session source for the root thread (cli, vscode, or exec; default exec).
+    /// The CODEX-08 E2E seed run uses `cli` so the persisted thread passes the
+    /// vendor interactive-source filter for stage-1 startup claims.
+    #[arg(long, value_name = "SOURCE", default_value = "exec")]
+    session_source: String,
+
+    /// Load one thread's durable history through a fresh Kogwistar-backed
+    /// reader, print the history summary, and exit without a turn or memory
+    /// pipeline. Used by the CODEX-08 E2E fresh-reader assertion.
+    #[arg(long, value_name = "THREAD_ID")]
+    verify_thread_history: Option<String>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -240,6 +258,9 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     }
 
     let args = Args::parse();
+    if let Some(thread_id) = args.verify_thread_history.as_deref() {
+        return verify_thread_history(thread_id, args.postgres_dsn.as_deref()).await;
+    }
     let prompt = if args.prompt.is_empty() {
         if std::io::stdin().is_terminal() {
             bail!("no prompt provided; pass a prompt argument or pipe one into stdin");
@@ -261,22 +282,9 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let config = new_config(args.model, arg0_paths).await?;
     let workspace_id = "default".to_owned();
 
-    let backend: Arc<KogwistarBackend> = if let Some(dsn) = &args.postgres_dsn {
-        let store = PostgresStore::from_dsn(dsn, "codex").expect("failed to parse PostgreSQL DSN");
-        store
-            .ensure_schema()
-            .await
-            .expect("failed to ensure PostgreSQL schema");
-        store
-            .create_graph_schema(384, GraphTableNames::default())
-            .await
-            .expect("failed to create PostgreSQL graph schema");
-        tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
-        Arc::new(KogwistarBackend::Postgres(Box::new(store)))
-    } else {
-        tracing::info!("using in-memory Kogwistar backend (set --postgres-dsn for durable mode)");
-        Arc::new(KogwistarBackend::InMemory(InMemoryStore::default()))
-    };
+    let backend = build_kogwistar_backend(args.postgres_dsn.as_deref())
+        .await
+        .context("build Kogwistar backend")?;
 
     let auth_manager =
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
@@ -304,6 +312,10 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     install_image_generation_extension(&mut extensions, auth_manager.clone(), |config: &Config| {
         Some(config.codex_home.clone())
     });
+    let root_session_source = parse_session_source(&args.session_source)?;
+    // Captured before `config` moves into the thread manager so the rollout
+    // materialization below can still resolve the sessions directory.
+    let codex_home_for_rollout = config.codex_home.to_path_buf();
     let startup = codex_core_api::build_startup_models(
         &config,
         Arc::clone(&auth_manager),
@@ -314,7 +326,7 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         &config,
         startup,
         CodexAppsToolsCache::default(),
-        SessionSource::Exec,
+        root_session_source.clone(),
         environment_manager,
         Arc::new(extensions.build()),
         user_instructions_provider,
@@ -346,7 +358,10 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let NewThread {
         thread_id, thread, ..
     } = thread_manager
-        .start_thread(StartThreadOptions::new(config))
+        .start_thread(StartThreadOptions {
+            session_source: Some(root_session_source),
+            ..StartThreadOptions::new(config)
+        })
         .await
         .context("start Codex thread")?;
 
@@ -359,14 +374,153 @@ async fn run_main(arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             include_archived: false,
         })
         .await;
-    let _ = thread_manager.remove_thread(&thread_id).await;
-
     turn_output?;
     let history = history_result?;
+    // The replacement binary does not run the vendor rollout recorder, so
+    // materialize the durable history as a vendor-shaped rollout JSONL and
+    // register its path for the stage-1 memory extractor (CODEX-08 E2E).
+    let rollout_path = materialize_rollout_file(&codex_home_for_rollout, thread_id, &history.items)
+        .await
+        .context("materialize rollout file")?;
+    thread_store
+        .update_thread_metadata(UpdateThreadMetadataParams {
+            thread_id,
+            patch: ThreadMetadataPatch {
+                rollout_path: Some(rollout_path),
+                ..Default::default()
+            },
+            include_archived: false,
+        })
+        .await
+        .context("register rollout path in thread store")?;
+    let _ = thread_manager.remove_thread(&thread_id).await;
     println!("{}", history_summary(thread_id_string, &history));
     shutdown_result.context("shut down Codex thread")?;
 
     Ok(())
+}
+
+/// Materializes one vendor-shaped rollout JSONL from durable history so the
+/// stage-1 memory extractor can read the claimed thread's conversation. The
+/// vendor rollout recorder does not run in this replacement binary, so the
+/// binary persists the stored items itself and registers the path in the
+/// thread store for the CODEX-08 startup scan.
+async fn materialize_rollout_file(
+    codex_home: &std::path::Path,
+    thread_id: ThreadId,
+    items: &[RolloutItem],
+) -> anyhow::Result<std::path::PathBuf> {
+    let now = chrono::Utc::now();
+    let dir = codex_home
+        .join("sessions")
+        .join(now.format("%Y").to_string())
+        .join(now.format("%m").to_string())
+        .join(now.format("%d").to_string());
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("create rollout directory {}", dir.display()))?;
+    let path = dir.join(format!(
+        "rollout-{}-{thread_id}.jsonl",
+        now.format("%Y-%m-%dT%H-%M-%S")
+    ));
+    let mut contents = String::new();
+    for item in items {
+        contents.push_str(&serde_json::to_string(item).context("encode rollout item")?);
+        contents.push('\n');
+    }
+    std::fs::write(&path, contents)
+        .with_context(|| format!("write rollout file {}", path.display()))?;
+    Ok(path)
+}
+
+/// Build the Kogwistar backend for one run. A PostgreSQL DSN selects the
+/// durable backend used by CODEX-10/11; otherwise the run stays in memory.
+async fn build_kogwistar_backend(
+    postgres_dsn: Option<&str>,
+) -> anyhow::Result<Arc<KogwistarBackend>> {
+    if let Some(dsn) = postgres_dsn {
+        let store =
+            PostgresStore::from_dsn(dsn, "codex").context("failed to parse PostgreSQL DSN")?;
+        store
+            .ensure_schema()
+            .await
+            .context("failed to ensure PostgreSQL schema")?;
+        store
+            .create_graph_schema(384, GraphTableNames::default())
+            .await
+            .context("failed to create PostgreSQL graph schema")?;
+        tracing::info!("using durable PostgreSQL backend for Kogwistar stores");
+        Ok(Arc::new(KogwistarBackend::Postgres(Box::new(store))))
+    } else {
+        tracing::info!("using in-memory Kogwistar backend (set --postgres-dsn for durable mode)");
+        Ok(Arc::new(KogwistarBackend::InMemory(
+            InMemoryStore::default(),
+        )))
+    }
+}
+
+/// Map the `--session-source` flag to the vendor session source.
+fn parse_session_source(value: &str) -> anyhow::Result<SessionSource> {
+    match value {
+        "cli" => Ok(SessionSource::Cli),
+        "vscode" => Ok(SessionSource::VSCode),
+        "exec" => Ok(SessionSource::Exec),
+        other => bail!("unsupported --session-source {other}; expected cli, vscode, or exec"),
+    }
+}
+
+/// CODEX-08 E2E fresh-reader check: load one thread's durable history through
+/// a fresh Kogwistar-backed reader and print the standard history summary
+/// without starting a thread or running the memory pipeline.
+async fn verify_thread_history(thread_id: &str, postgres_dsn: Option<&str>) -> anyhow::Result<()> {
+    let thread_id =
+        ThreadId::from_string(thread_id).with_context(|| format!("parse thread id {thread_id}"))?;
+    let backend = build_kogwistar_backend(postgres_dsn)
+        .await
+        .context("build Kogwistar backend")?;
+    let thread_store: Arc<dyn ThreadStore> = Arc::new(KogwistarThreadStore::new(
+        Arc::clone(&backend),
+        "default".to_owned(),
+    ));
+    let history = thread_store
+        .load_history(LoadThreadHistoryParams {
+            thread_id,
+            include_archived: false,
+        })
+        .await
+        .with_context(|| format!("load durable history for thread {thread_id}"))?;
+    println!("{}", history_summary(thread_id.to_string(), &history));
+    Ok(())
+}
+
+/// Render one startup-pipeline outcome as the CODEX-08 E2E observability
+/// event so the runner can assert durable-rollout claims without parsing
+/// tracing output.
+fn startup_outcome_event(outcome: &MemoryStartupOutcome) -> serde_json::Value {
+    match outcome {
+        MemoryStartupOutcome::SkippedStartupGate => json!({
+            "type": "kogwistar.memory_startup",
+            "outcome": "skipped_startup_gate",
+        }),
+        MemoryStartupOutcome::SkippedRateLimit { pruned } => json!({
+            "type": "kogwistar.memory_startup",
+            "outcome": "skipped_rate_limit",
+            "pruned": pruned,
+        }),
+        MemoryStartupOutcome::Completed {
+            pruned,
+            stage1,
+            stage2,
+        } => json!({
+            "type": "kogwistar.memory_startup",
+            "outcome": "completed",
+            "pruned": pruned,
+            "stage1_claimed": stage1.claimed,
+            "stage1_succeeded_with_output": stage1.succeeded_with_output,
+            "stage1_succeeded_no_output": stage1.succeeded_no_output,
+            "stage1_failed": stage1.failed,
+            "stage2": format!("{stage2:?}"),
+        }),
+    }
 }
 
 /// Mirrors the vendor `DEFAULT_MEMORY_EXTRACTION_PREFERRED_MODEL`.
@@ -475,8 +629,17 @@ async fn run_memory_startup_pipeline(
         Some(phase2_agent),
     );
     let handle = pipeline.spawn();
+    emit_e2e_event(json!({
+        "type": "kogwistar.memory_startup_gate",
+        "gate": "open",
+        "runner": "internal_thread",
+        "pipeline": "spawned",
+    }));
     match handle.await {
-        Ok(Ok(outcome)) => tracing::info!("memory startup pipeline finished: {outcome:?}"),
+        Ok(Ok(outcome)) => {
+            emit_e2e_event(startup_outcome_event(&outcome));
+            tracing::info!("memory startup pipeline finished: {outcome:?}");
+        }
         Ok(Err(err)) => tracing::warn!("memory startup pipeline failed: {err:?}"),
         Err(err) => tracing::warn!("memory startup pipeline task failed: {err}"),
     }
@@ -655,7 +818,7 @@ async fn new_config(
         agent_interrupt_message_enabled: false,
         agent_max_depth: 1,
         agent_roles: BTreeMap::new(),
-        memories: MemoriesConfig::default(),
+        memories: MemoriesConfig::from(bootstrap.config_toml.memories.clone().unwrap_or_default()),
         sqlite: SqliteConfig::from_sqlite_home_with_nfs_enforcement(
             codex_home.clone(),
             /*enforce_delete_on_nfs*/ false,
@@ -732,10 +895,14 @@ async fn new_config(
         tool_suggest: ToolSuggestConfig::default(),
         otel: OtelConfig::default(),
     };
+    let mut configured_features = Features::with_defaults();
+    if let Some(features_toml) = bootstrap.config_toml.features.as_ref() {
+        configured_features.apply_map(&features_toml.entries());
+    }
     config
         .features
-        .set(Features::with_defaults())
-        .context("configure default features")?;
+        .set(configured_features)
+        .context("configure features from config.toml")?;
     // AuthManager and MCP both derive their credential backend from Config.
     config.features.set_enabled(
         Feature::SecretAuthStorage,

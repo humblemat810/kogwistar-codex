@@ -39,3 +39,4 @@ main/
 .serena/
 payload.json
 test-results.txt
+e2e-codex08-home/

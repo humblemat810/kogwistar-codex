@@ -23,10 +23,12 @@ use codex_core::{
 };
 use codex_core_api::Config;
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::{InternalSessionSource, SessionSource, ThreadSource};
+use codex_protocol::protocol::{AgentStatus, InternalSessionSource, SessionSource, ThreadSource};
 use codex_protocol::turn_input::{TurnInputRequest, TurnStartOptions};
 use codex_protocol::user_input::UserInput;
+use serde_json::json;
 
+use crate::e2e_event::emit_e2e_event;
 use crate::memory_completion::{
     MemoryCompletionClient, MemoryCompletionRequest, UnavailableMemoryCompletion,
 };
@@ -155,9 +157,55 @@ impl ThreadManagerInternalConsolidationThreadRuntime {
             .map_err(|_| {
                 anyhow::anyhow!("memory consolidation agent {thread_id} is not registered")
             })?;
-        thread.wait_until_terminated().await;
-        Ok(())
+
+        let mut status_poll_interval = tokio::time::interval(Duration::from_secs(1));
+        status_poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let session_termination = thread.wait_until_terminated();
+        tokio::pin!(session_termination);
+
+        loop {
+            let status = thread.agent_status().await;
+            if is_final_agent_status(&status) {
+                emit_e2e_event(json!({
+                    "type": "kogwistar.internal_thread_terminated",
+                    "thread_id": thread_id.to_string(),
+                    "agent_status": format!("{status:?}"),
+                }));
+                if !matches!(status, AgentStatus::Completed(_)) {
+                    anyhow::bail!("memory consolidation agent {thread_id} ended with {status:?}");
+                }
+                return Ok(());
+            }
+
+            tokio::select! {
+                _ = &mut session_termination => {
+                    let status = thread.agent_status().await;
+                    emit_e2e_event(json!({
+                        "type": "kogwistar.internal_thread_terminated",
+                        "thread_id": thread_id.to_string(),
+                        "agent_status": format!("{status:?}"),
+                    }));
+                    if !is_final_agent_status(&status) {
+                        anyhow::bail!(
+                            "memory consolidation agent {thread_id} exited before final status: {status:?}"
+                        );
+                    }
+                    if !matches!(status, AgentStatus::Completed(_)) {
+                        anyhow::bail!("memory consolidation agent {thread_id} ended with {status:?}");
+                    }
+                    return Ok(());
+                }
+                _ = status_poll_interval.tick() => {}
+            }
+        }
     }
+}
+
+fn is_final_agent_status(status: &AgentStatus) -> bool {
+    !matches!(
+        status,
+        AgentStatus::PendingInit | AgentStatus::Running | AgentStatus::Interrupted
+    )
 }
 
 #[async_trait]
