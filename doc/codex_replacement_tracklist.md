@@ -413,6 +413,9 @@ E0432 unresolved imports.
 | `tests/memory_consumers_contract.rs::rate_limit_guard_snapshot_above_threshold_allows` | PASS |
 | `tests/memory_consumers_contract.rs::store_rollout_source_reads_thread_record_path` | PASS |
 | `tests/memory_consumers_contract.rs::memory_startup_wiring_builds_pipeline_and_skips_when_gate_closed` | PASS |
+| `tests/memory_consumers_contract.rs::memory_startup_wiring_uses_injected_phase2_agent` | PASS |
+| `tests/memory_consumers_contract.rs::memory_startup_wiring_default_phase2_agent_remains_lightweight` | PASS |
+| `tests/memory_consumers_contract.rs::internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim` | PASS |
 | `tests/memory_consumers_contract.rs::memory_startup_wiring_gate_open_runs_real_collaborators` | PASS |
 | `tests/memory_git_workspace_contract.rs::git_workspace_prepare_sync_diff_validate_reset_roundtrip` | PASS |
 | `tests/memory_git_workspace_contract.rs::git_workspace_artifacts_valid_probe` | PASS |
@@ -455,6 +458,122 @@ auth-bound `ModelModelProviderClient` over `create_model_provider` in place of
 through the vendor `ModelProvider` streaming path.
 GitHub Actions run 51545244356 passed the Rust job for commit 208a01a on
 `ubuntu-latest`.
+
+The CODEX-08 internal consolidation thread-spawn seam freezes four provider-free
+selectors before implementation:
+`consolidation_agent_internal_thread_runtime_spawns_vendor_source_prompt`,
+`consolidation_agent_internal_thread_runtime_ownership_lost_before_spawn_skips_thread`,
+`consolidation_agent_internal_thread_runtime_error_propagates_without_writing_fallback_artifacts`,
+and `phase2_worker_failure_stages_mark_job_with_vendor_labels` with its new
+internal-thread spawn-error case. Baseline: the four selectors failed with
+`E0432` unresolved imports for `ConsolidationThreadPrompt`,
+`InternalConsolidationThreadRuntime`, `InternalThreadSpawnRequest`, and
+`InternalThreadSpawnResult`. Evidence: under Docker `rust:1.97.1-bookworm` on
+`codex-test-net`, the three new memory-consumer selectors passed 3/3, the
+phase-2 worker selector passed 1/1, `cargo test --test memory_consumers_contract`
+passed 18/18, and `cargo test --test phase2_worker_contract` passed 5/5.
+`cargo fmt --check` passed on the host and
+`cargo clippy -p kogwistar-codex --all-targets -- -D warnings` passed on the
+host; the Docker image intentionally did not run clippy because it lacks that
+component. This proves the bounded internal-thread seam and worker failure
+mapping. It is not evidence that the real vendor-faithful internal Codex
+consolidation E2E is complete.
+
+The CODEX-08 concrete runtime slice adds four provider-free selectors before
+implementation:
+`internal_consolidation_runtime_uses_vendor_prompt_and_memory_consolidation_sources`,
+`internal_consolidation_runtime_uses_vendor_prompt_builder_for_requested_root`,
+`internal_consolidation_runtime_owns_cleanup_after_spawn_or_submit_failure`, and
+`internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim`
+(renamed from the initial
+`internal_consolidation_runtime_uses_one_shared_workspace_lock_owner` after the
+worker-ownership review). Baseline:
+the batch failed with `E0432` because
+`ThreadManagerInternalConsolidationThreadRuntime` did not exist. Under Docker
+`rust:1.97.1-bookworm` on `codex-test-net`, the focused batch passed 4/4 and
+`cargo test --test memory_consumers_contract` passed 22/22. The concrete runtime
+uses the pinned public vendor prompt builder, memory-consolidation session and
+thread sources, the `memory_consolidation` turn trigger, and shutdown-before-remove
+on spawn or submit failure. It rejects a request root different from its configured
+root. Its original runtime-owned lock lifecycle was later removed so
+`Phase2Worker` remains the sole workspace-lock owner. This was still not full
+CODEX-08 E2E when the runtime slice landed because the binary had not yet selected
+that path.
+
+The CODEX-08 completion-ordering slice freezes two provider-free selectors:
+`internal_consolidation_agent_runner_waits_for_thread_completion` and
+`internal_consolidation_agent_runner_spawn_error_propagates`. The first gates
+the new runtime terminal-wait seam and fails if `Completed` is returned after
+spawn alone; the second checks that a runtime spawn error propagates. Under
+Docker `rust:1.97.1-bookworm` on `codex-test-net`, the focused batch passed
+2/2, `cargo test --test memory_consumers_contract` passed 24/24, and
+`cargo test --test phase2_worker_contract` passed 5/5. Host
+`cargo fmt --check` passed. The Docker image lacks Clippy, so the independent
+host Clippy gate is run separately before commit.
+The repository-wide Docker `cargo test --all-targets` attempt did not reach the
+test phase because `ld` terminated with a bus error while linking an unrelated
+test binary; its rerun then reported no space on the Docker filesystem. The
+changed memory-consumer and phase-2 contracts remain the verified gates for
+this slice.
+
+The CODEX-08 concrete binary-selection slice freezes three provider-free
+selectors before implementation:
+`memory_startup_wiring_uses_injected_phase2_agent`,
+`memory_startup_wiring_default_phase2_agent_remains_lightweight`, and
+`internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim`.
+The first two failed RED with `E0061` because
+`build_memory_startup_pipeline` did not accept a phase-2 runner; the lock selector
+failed until the runtime stopped acquiring the workspace lock before the phase-2
+worker claimed it. After the focused test correction required the injected agent
+to write valid memory artifacts, the frozen batch passed 3/3.
+`cargo test --test memory_consumers_contract` then passed 26/26 and
+`cargo test --test phase2_worker_contract` passed 5/5 under Docker
+`rust:1.97.1-bookworm` on `codex-test-net`. The binary constructs
+`ThreadManager` before starting memory consolidation and injects
+`InternalConsolidationAgentRunner` with
+`ThreadManagerInternalConsolidationThreadRuntime`; `None` retains the lightweight
+runner for existing library and provider-free callers. The runtime no longer owns
+a second workspace-lock lifecycle: `Phase2Worker` remains the authority for
+prepare/sync/validate/reset locking and cleanup. `cargo fmt --check` and
+`cargo clippy --all-targets -- -D warnings` passed in Docker. This does not yet
+prove a real provider-backed internal Codex consolidation turn end to end.
+
+The CODEX-08 consolidation-config slice freezes one provider-free selector:
+`internal_consolidation_config_is_ephemeral_workspace_write_and_recursion_disabled`.
+The selector was frozen before implementation, when
+`build_internal_consolidation_config` did not exist. Under Docker
+`rust:1.97.1-bookworm` on `codex-test-net`, the focused selector passed 1/1 and
+`cargo test --test memory_consumers_contract` passed 27/27. The binary now
+constructs the internal consolidation config with the vendor
+`MemoriesConfig.consolidation_service_tier` string (not Option), wires it into
+`ThreadManagerInternalConsolidationThreadRuntime`, and the test validates that
+the config is ephemeral, workspace-write, and recursion-disabled.
+`cargo fmt --check` passed on the host. This does not yet prove a real
+provider-backed internal Codex consolidation turn end to end; the E2E remains
+OPEN.
+
+The CODEX-08 provider-backed E2E slice freezes six observable assertions in
+`scripts/test-kogwistar-codex-core.ps1` before implementation:
+
+1. `startup_gate_open`: the isolated binary reports the memory pipeline gate
+   open and constructs the concrete internal-thread runner.
+2. `durable_rollout_claimed`: an old eligible rollout is discovered and claimed
+   from durable Kogwistar history.
+3. `internal_thread_started`: the real runtime starts a thread with
+   `SessionSource::Internal(MemoryConsolidation)`,
+   `ThreadSource::MemoryConsolidation`, and the `memory_consolidation` trigger.
+4. `memory_artifacts_valid`: the agent produces non-empty `MEMORY.md` and a
+   `memory_summary.md` whose first line is exactly `v1`.
+5. `internal_thread_terminated`: the worker observes the spawned thread reach
+   its terminal lifecycle state.
+6. `internal_history_durable`: a fresh Kogwistar-backed reader observes the
+   internal thread with persisted history.
+
+Baseline before the implementation slice: 0/6, 6 unrun. The existing binary
+reported only the final root-thread `kogwistar.history` summary and tracing
+warnings, so it exposed neither the internal thread identity nor the concrete
+startup-pipeline result. The live runner therefore cannot currently distinguish
+a completed phase-2 thread from a skipped or lightweight fallback.
 
 Validation: `cargo test --all-targets` passed 74/74 frozen selectors on Linux
 with Rust 1.100.1. `cargo fmt --check` and
@@ -513,13 +632,13 @@ current 78-test batch including the thread-section slice.
 | CODEX-05 | Reproduce vendoring and run the frozen batch in GitHub Actions | PASS: run 49180546426 |
 | CODEX-06 | Implement Codex `ThreadStore` with canonical Kogwistar nodes, edges, and events | PASS: in-memory backend; legacy and paginated history, lifecycle, resume and model context, discovery, model IDs, projections, original-history reads, inherited forks, and replacement-rollout reverts verified. PostgreSQL and cross-process authority remain under CODEX-10 |
 | CODEX-07 | Adapt Codex `StateRuntime` calls to Kogwistar state and projection APIs | IN PROGRESS: goal CRUD/accounting/deferral, read-state, project registry, log filters/feedback/retention, idempotent maintenance, legacy feedback-log reads through an injected source, owned maintenance scheduler, the `KogwistarStateFacade` call boundary with restart recovery, guardian review-feedback retention caps, remote-control enrollment CRUD, thread-section CRUD/listing/gap-ordered membership, the stage-1 memory extraction job lifecycle (ownership-token claims, freshness skips, retry backoff/budget, running cap), the phase-2 global consolidation job lifecycle (singleton enqueue watermark, claim ordering with retry/lease/cooldown skips, heartbeat, success watermark plus selection-flag rewrite, retry floor, unowned recovery), startup stage-1 claims (idle/enabled/source-filtered scans with caps), stage-1 output usage recording, retention pruning, the stage-2 pipeline data surfaces (phase-2 input selection ranking, global stage-1 output listing, polluted memory-mode marking with baseline re-consolidation enqueue, and memory clear), and the stage-2 consolidation worker orchestration (claim, workspace prepare/sync/diff/validate/reset stages, agent spawn with heartbeat, artifact validation, ownership confirmation before baseline reset, vendor failure labels, and ownership-lost lease retention) PASS through injected workspace and agent traits, and the stage-1 worker orchestration (startup-scan claims, per-claim extraction, success/no-output/failure finalization, empty-raw no-output rule, dynamic failure reason, and retry-backoff reclaim blocking) PASS through an injected `Stage1Extractor` trait, and the startup memory pipeline orchestration (startup-gate skip, prune-before-quota ordering, fail-open rate-limit guard, one phase-1 extraction batch then one phase-2 consolidation attempt, and a spawn entry point) PASS through an injected `RateLimitGuard` trait; the facade-level StateRuntime call boundary is BLOCKED-upstream (concrete `StateRuntime`/`MemoryStore` with no injection seam, mirroring the CODEX-12 blocker class), and the real in-process consumers PASS per `doc/adr_memory_pipeline_consumers.md`: the rollout stage-1 extractor, the lightweight consolidation agent, the git-baseline workspace, the backend rate-limit guard, and the binary startup wiring through the `MemoryCompletionClient`, `RolloutSource`, `BackendRateLimitSource`, and `GitRunner` seams; the auth-bound model provider client PASSes - the three memory-provider-client selectors passed under the Docker gate and the binary startup pipeline wires ``ModelModelProviderClient`` over ``create_model_provider`` in place of ``UnavailableMemoryCompletion`` - and the vendor-faithful thread-spawning agent remains OPEN for the CODEX-08 E2E milestone; see `doc/state_runtime_seam.md` |
-| CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, LLM-Wiki MCP recall/review/capture, bounded evidence extraction, review-backed consolidation, extraction leases with idempotency keys, consolidation singleton fencing, ACL capture gates, deletion tombstone/retraction, and the auth-bound memory completion client wired into the binary startup pipeline PASS; full Codex E2E remains OPEN |
+| CODEX-08 | Integrate semantic Codex history retrieval and LLM-Wiki memory through external APIs | IN PROGRESS: vector indexing, canonical evidence plus edges, MCP round-trip, live Codex lexical-vector, OpenAI-compatible provider HTTP/timeout/validation, LLM-Wiki MCP recall/review/capture, bounded evidence extraction, review-backed consolidation, extraction leases with idempotency keys, consolidation singleton fencing, ACL capture gates, deletion tombstone/retraction, the auth-bound memory completion client wired into the binary startup pipeline, the binary-style durable history summary/recovery contract, the concrete `ThreadManager` internal-consolidation runtime, its concrete binary selection, and the consolidation-config slice PASS; the runtime's four provider-free selectors pass 4/4, completion ordering passes 2/2, binary selection passes 3/3, the config slice passes 1/1, and the full memory-consumer contract passes 27/27 under Docker. The real provider-backed internal Codex thread-spawning consolidation E2E remains OPEN |
 | CODEX-09 | Integrate kg-doc-parser, Kogwistar Agent governance, and optional Agent Suite orchestration through their external APIs | PASS: pinned Rust worker, page-index Markdown validation, atomic graph ingestion, idempotent re-ingestion, and attachment-to-parser Markdown lineage PASS on in-memory backend; OCR/layerwise/provider ingestion remain OPEN; Agent governance PASS on in-memory backend; Agent Suite is optional orchestration only |
 | CODEX-10 | Wire and verify PostgreSQL-backed adapters, cross-process queues, and cutover rollback | COMPLETE: PostgreSQL adapters are wired through one `KogwistarBackend`; e2e PostgreSQL 5/5, cross-process queue 4/4, and cutover rollback 3/3 passed under Docker against `pgvector/pgvector:pg15`. `cargo test --all-targets` and clippy `--all-targets -D warnings` also passed; GitHub Actions run 50852838634 passed the same gates on `ubuntu-latest`. |
 | CODEX-11 | Build Codex with Kogwistar adapters selected and run end-to-end replacement tests | COMPLETE: the pinned-vendor Linux debug binary wires ThreadStore, AttachmentStore, and AgentGraphStore into `ThreadManager`; a real turn against `pgvector/pgvector:pg15` completed with 16 history items at revision 14, and PostgreSQL contains 17 `codex.thread_item` nodes through ordinal 15 plus 31 `entity_events`. The binary now initializes the graph schema exactly as the contract-test factory does. Native Windows linking remains the separate CODEX-12 blocker. |
 | CODEX-12 | Compile the adapter crate on Windows | BLOCKED: upstream Codex PTY defect, see `doc/upstream_codex_windows_build_issue.md` |
 
-The frozen batch is 125 selectors: 125 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
+The frozen batch is 126 selectors: 126 passing. No full ADR phase is marked complete, and local in-memory success is evidence of provider-mode dispatch, fake-mode determinism, and reject-path coverage.
 In-memory success is not evidence of distributed or PostgreSQL authority.
 Kogwistar Core and LLM-Wiki implementation or migration tasks are tracked in
 their own repositories.

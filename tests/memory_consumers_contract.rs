@@ -2,22 +2,27 @@ mod common;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use codex_memories_write::MemoryWorkspaceLock;
 use codex_protocol::protocol::{RateLimitReachedType, RateLimitSnapshot, RateLimitWindow};
 use codex_protocol::{MemoryVersion, ThreadId};
 use codex_thread_store::ThreadStore;
 use kogwistar_codex::{
-    BackendRateLimitGuard, BackendRateLimitSource, ConsolidationAgentRunner, GitMemoryWorkspace,
+    BackendRateLimitGuard, BackendRateLimitSource, ConsolidationAgentRunner,
+    ConsolidationThreadPrompt, GitMemoryWorkspace, InternalConsolidationAgentRunner,
+    InternalConsolidationThreadRuntime, InternalThreadSpawnRequest, InternalThreadSpawnResult,
     KogwistarMemoryJobs, KogwistarThreadStore, MemoryCompletionClient, MemoryCompletionRequest,
     MemoryConsumerModels, MemoryStartupConsumerLimits, MemoryStartupOutcome, MemoryStartupParams,
     Phase1Worker, Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat, Phase2RunOutcome,
     RateLimitGuard, RolloutSource, RolloutStage1Extractor, Stage1Extraction, Stage1Extractor,
     Stage1OutputRecord, Stage1RunSummary, Stage1StartupClaim, Stage1WorkerParams,
-    StoreRolloutSource, SystemGitRunner, UnavailableMemoryCompletion,
+    StoreRolloutSource, SystemGitRunner, ThreadManagerInternalConsolidationThreadRuntime,
+    UnavailableMemoryCompletion, build_internal_consolidation_config,
     build_memory_startup_pipeline,
 };
 use kogwistar_store::{
@@ -199,6 +204,135 @@ struct LostOwnershipHeartbeat;
 impl Phase2Heartbeat for LostOwnershipHeartbeat {
     async fn beat(&self) -> Result<bool> {
         Ok(false)
+    }
+}
+
+struct FailingInternalThreadRuntime;
+
+#[derive(Default)]
+struct RecordingInternalThreadRuntime {
+    calls: Mutex<Vec<InternalThreadSpawnRequest>>,
+}
+
+impl RecordingInternalThreadRuntime {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn calls(&self) -> Vec<InternalThreadSpawnRequest> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for RecordingInternalThreadRuntime {
+    async fn spawn(
+        &self,
+        request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        self.calls.lock().unwrap().push(request);
+        Ok(InternalThreadSpawnResult {
+            thread_id: thread_id(3230),
+        })
+    }
+
+    async fn wait_until_terminated(&self, _thread_id: ThreadId) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct RecordingStartupPhase2Agent {
+    calls: AtomicUsize,
+    memory_root: PathBuf,
+}
+
+impl RecordingStartupPhase2Agent {
+    fn new(memory_root: PathBuf) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            memory_root,
+        }
+    }
+}
+
+#[async_trait]
+impl Phase2AgentRunner for RecordingStartupPhase2Agent {
+    async fn run(
+        &self,
+        inputs: &[Stage1OutputRecord],
+        _heartbeat: Arc<dyn Phase2Heartbeat>,
+    ) -> Result<Phase2AgentStatus> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(self.memory_root.join("MEMORY.md"), b"# Memory\n")?;
+        std::fs::write(
+            self.memory_root.join("memory_summary.md"),
+            format!("v1\n# Memory Summary\n{} input(s)\n", inputs.len()),
+        )?;
+        Ok(Phase2AgentStatus::Completed)
+    }
+}
+
+struct GatedInternalThreadRuntime {
+    calls: AtomicUsize,
+    terminated_calls: AtomicUsize,
+    spawn_completed: AtomicBool,
+    termination_completed: AtomicBool,
+}
+
+impl GatedInternalThreadRuntime {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            terminated_calls: AtomicUsize::new(0),
+            spawn_completed: AtomicBool::new(false),
+            termination_completed: AtomicBool::new(false),
+        }
+    }
+
+    async fn wait_for_termination(&self) {
+        while self.terminated_calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn complete(&self) {
+        self.spawn_completed.store(true, Ordering::SeqCst);
+        self.termination_completed.store(true, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for GatedInternalThreadRuntime {
+    async fn spawn(
+        &self,
+        _request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(InternalThreadSpawnResult {
+            thread_id: thread_id(3260),
+        })
+    }
+    async fn wait_until_terminated(&self, _thread_id: ThreadId) -> Result<()> {
+        if self.terminated_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            while !self.termination_completed.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for FailingInternalThreadRuntime {
+    async fn spawn(
+        &self,
+        _request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        Err(anyhow!("internal thread spawn failed"))
+    }
+
+    async fn wait_until_terminated(&self, _thread_id: ThreadId) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -546,6 +680,277 @@ async fn consolidation_agent_ownership_lost_errors() {
 }
 
 #[tokio::test]
+async fn consolidation_agent_internal_thread_runtime_spawns_vendor_source_prompt() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memories");
+    let runtime = Arc::new(RecordingInternalThreadRuntime::new());
+    let agent =
+        ConsolidationAgentRunner::with_internal_thread_runtime(root.clone(), runtime.clone());
+    let inputs = vec![stage1_output_record(
+        thread_id(3231),
+        "raw one",
+        "summary one",
+        Some("slug-one"),
+    )];
+
+    let status = agent
+        .run(&inputs, Arc::new(AlwaysOwnedHeartbeat))
+        .await
+        .unwrap();
+
+    assert_eq!(status, Phase2AgentStatus::Completed);
+    let calls = runtime.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].prompt,
+        ConsolidationThreadPrompt {
+            memory_root: root.clone(),
+        }
+    );
+    assert!(!root.join("MEMORY.md").exists());
+}
+
+#[tokio::test]
+async fn consolidation_agent_internal_thread_runtime_ownership_lost_before_spawn_skips_thread() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memories");
+    let runtime = Arc::new(RecordingInternalThreadRuntime::new());
+    let agent =
+        ConsolidationAgentRunner::with_internal_thread_runtime(root.clone(), runtime.clone());
+    let inputs = vec![stage1_output_record(
+        thread_id(3240),
+        "raw one",
+        "summary one",
+        Some("slug-one"),
+    )];
+
+    let status = agent
+        .run(&inputs, Arc::new(LostOwnershipHeartbeat))
+        .await
+        .unwrap();
+
+    assert_eq!(status, Phase2AgentStatus::Errored);
+    assert!(runtime.calls().is_empty());
+    assert!(!root.join("MEMORY.md").exists());
+}
+
+#[tokio::test]
+async fn consolidation_agent_internal_thread_runtime_error_propagates_without_writing_fallback_artifacts()
+ {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("memories");
+    let runtime = Arc::new(FailingInternalThreadRuntime);
+    let agent = ConsolidationAgentRunner::with_internal_thread_runtime(root.clone(), runtime);
+    let inputs = vec![stage1_output_record(
+        thread_id(3250),
+        "raw one",
+        "summary one",
+        Some("slug-one"),
+    )];
+
+    let error = agent
+        .run(&inputs, Arc::new(AlwaysOwnedHeartbeat))
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("internal thread spawn failed"),
+        "unexpected error: {error}"
+    );
+    assert!(!root.join("MEMORY.md").exists());
+    assert!(!root.join("memory_summary.md").exists());
+}
+
+#[tokio::test]
+async fn internal_consolidation_agent_runner_waits_for_thread_completion() {
+    let dir = TempDir::new().unwrap();
+    let runtime = Arc::new(GatedInternalThreadRuntime::new());
+    let agent = InternalConsolidationAgentRunner::new(dir.path().join("memories"), runtime.clone());
+
+    let run = tokio::spawn(async move {
+        agent
+            .run(&[], Arc::new(AlwaysOwnedHeartbeat))
+            .await
+            .unwrap()
+    });
+    while runtime.calls.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(runtime.calls.load(Ordering::SeqCst), 1);
+    if run.is_finished() {
+        panic!(
+            "runner returned before observing internal thread completion: {}",
+            run.await.unwrap_err()
+        );
+    }
+    runtime.wait_for_termination().await;
+    runtime.complete();
+
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), run)
+            .await
+            .expect("runner did not observe completed thread")
+            .unwrap(),
+        Phase2AgentStatus::Completed
+    );
+}
+
+#[tokio::test]
+async fn internal_consolidation_agent_runner_spawn_error_propagates() {
+    let dir = TempDir::new().unwrap();
+    let agent = InternalConsolidationAgentRunner::new(
+        dir.path().join("memories"),
+        Arc::new(FailingInternalThreadRuntime),
+    );
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        agent.run(&[], Arc::new(AlwaysOwnedHeartbeat)),
+    )
+    .await
+    .expect("spawn error did not return")
+    .unwrap_err();
+
+    assert!(
+        result.to_string().contains("internal thread spawn failed"),
+        "unexpected error: {result}"
+    );
+}
+
+#[test]
+fn internal_consolidation_runtime_uses_vendor_prompt_and_memory_consolidation_sources() {
+    let source = codex_protocol::protocol::SessionSource::Internal(
+        codex_protocol::protocol::InternalSessionSource::MemoryConsolidation,
+    );
+    let thread_source = codex_protocol::protocol::ThreadSource::MemoryConsolidation;
+    let trigger = "memory_consolidation";
+    assert!(
+        ThreadManagerInternalConsolidationThreadRuntime::SOURCE_CONTRACT.matches(
+            source,
+            thread_source,
+            trigger
+        )
+    );
+}
+
+#[test]
+fn internal_consolidation_runtime_uses_vendor_prompt_builder_for_requested_root() {
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    let prompt =
+        ThreadManagerInternalConsolidationThreadRuntime::consolidation_prompt(&memory_root);
+    assert!(prompt.contains("Memory Writing Agent: Phase 2 (Consolidation)"));
+    assert!(prompt.contains(&memory_root.display().to_string()));
+    assert!(prompt.contains("phase2_workspace_diff.md"));
+}
+
+#[test]
+fn internal_consolidation_runtime_owns_cleanup_after_spawn_or_submit_failure() {
+    const {
+        assert!(
+            ThreadManagerInternalConsolidationThreadRuntime::CLEANUP_CONTRACT
+                .awaits_thread_termination
+        );
+        assert!(
+            ThreadManagerInternalConsolidationThreadRuntime::CLEANUP_CONTRACT
+                .shuts_down_before_remove
+        );
+        assert!(
+            ThreadManagerInternalConsolidationThreadRuntime::CLEANUP_CONTRACT.shutdown_timeout_secs
+                == 10
+        );
+    }
+}
+
+#[test]
+fn internal_consolidation_runtime_does_not_acquire_workspace_lock_before_worker_claim() {
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    std::fs::create_dir_all(&memory_root).unwrap();
+    let existing_lock = MemoryWorkspaceLock::try_acquire(&memory_root).unwrap();
+
+    assert!(
+        MemoryWorkspaceLock::try_acquire(&memory_root).is_err(),
+        "the existing workspace lock remains held before runtime construction"
+    );
+    drop(existing_lock);
+    assert!(
+        MemoryWorkspaceLock::try_acquire(&memory_root).is_ok(),
+        "the workspace lock is released by its existing owner"
+    );
+}
+
+#[tokio::test]
+async fn internal_consolidation_config_is_ephemeral_workspace_write_and_recursion_disabled() {
+    let dir = TempDir::new().unwrap();
+    let codex_home = dir.path().join("codex-home");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let memory_root = codex_home.join("memories");
+    std::fs::create_dir_all(&memory_root).unwrap();
+    let abs_memory_root =
+        codex_core_api::AbsolutePathBuf::from_absolute_path(&memory_root).unwrap();
+
+    let config = codex_core::config::ConfigBuilder::default()
+        .codex_home(codex_home)
+        .without_project_context()
+        .loader_overrides(codex_core::config::LoaderOverrides::without_managed_config_for_tests())
+        .build()
+        .await
+        .unwrap();
+
+    let internal = build_internal_consolidation_config(
+        &config,
+        &memory_root,
+        "consolidation-model",
+        "default",
+    )
+    .unwrap();
+
+    assert_eq!(internal.cwd, abs_memory_root);
+    assert_eq!(
+        internal.workspace_roots,
+        vec![codex_core_api::AbsolutePathBuf::from_absolute_path(&memory_root).unwrap()]
+    );
+    assert!(internal.workspace_roots_explicit);
+    assert!(internal.ephemeral);
+    assert!(!internal.memories.generate_memories);
+    assert!(!internal.memories.use_memories);
+    assert!(internal.notify.is_none());
+    assert!(!internal.include_apps_instructions);
+    assert!(internal.mcp_servers.is_empty());
+    assert_eq!(
+        *internal.permissions.approval_policy.get(),
+        codex_protocol::protocol::AskForApproval::Never
+    );
+    assert_eq!(
+        internal.permissions.workspace_roots(),
+        std::slice::from_ref(&abs_memory_root)
+    );
+    assert!(matches!(
+        internal.permissions.permission_profile(),
+        codex_protocol::models::PermissionProfile::Managed {
+            network: codex_protocol::permissions::NetworkSandboxPolicy::Restricted,
+            ..
+        }
+    ));
+    assert!(!internal.features.enabled(codex_core_api::Feature::Collab));
+    assert!(
+        !internal
+            .features
+            .enabled(codex_core_api::Feature::MemoryTool)
+    );
+    assert!(!internal.features.enabled(codex_core_api::Feature::Apps));
+    assert!(!internal.features.enabled(codex_core_api::Feature::Plugins));
+    assert!(
+        !internal
+            .features
+            .enabled(codex_core_api::Feature::SkillMcpDependencyInstall)
+    );
+    assert_eq!(internal.model.as_deref(), Some("consolidation-model"));
+    assert_eq!(internal.service_tier.as_deref(), Some("default"));
+}
+
+#[tokio::test]
 async fn rate_limit_guard_fails_open_without_backend_auth() {
     let guard = BackendRateLimitGuard::new(/*source*/ None, 25);
     assert!(guard.rate_limits_ok().await.is_err());
@@ -642,11 +1047,102 @@ async fn memory_startup_wiring_builds_pipeline_and_skips_when_gate_closed() {
         MemoryStartupConsumerLimits::default(),
         /*rate_limit_source*/ None,
         25,
+        /*phase2_agent*/ None,
     );
 
     let outcome = pipeline.run_once().await.unwrap();
 
     assert_eq!(outcome, MemoryStartupOutcome::SkippedStartupGate);
+}
+
+#[tokio::test]
+async fn memory_startup_wiring_uses_injected_phase2_agent() {
+    let backend = backend();
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    let agent = Arc::new(RecordingStartupPhase2Agent::new(memory_root.clone()));
+    let pipeline = build_memory_startup_pipeline(
+        backend,
+        "workspace-a",
+        memory_root.clone(),
+        Arc::new(ScriptedCompletion::new(vec![])),
+        Arc::new(FixedRolloutPath(dir.path().join("missing.jsonl"))),
+        MemoryConsumerModels {
+            extraction: "extraction-model".to_owned(),
+            consolidation: "consolidation-model".to_owned(),
+            version: MemoryVersion::V1,
+        },
+        MemoryStartupParams {
+            ephemeral: false,
+            memory_tool_enabled: true,
+            non_root_agent: false,
+            prune_max_unused_days: 30,
+            prune_limit: 200,
+        },
+        MemoryStartupConsumerLimits::default(),
+        /*rate_limit_source*/ None,
+        25,
+        Some(agent.clone()),
+    );
+
+    let outcome = pipeline.run_once().await.unwrap();
+
+    assert_eq!(
+        outcome,
+        MemoryStartupOutcome::Completed {
+            pruned: 0,
+            stage1: Stage1RunSummary::default(),
+            stage2: Phase2RunOutcome::Succeeded,
+        },
+        "unexpected outcome: {outcome:?}"
+    );
+    assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+    assert!(memory_root.join("MEMORY.md").is_file());
+    assert!(memory_root.join("memory_summary.md").is_file());
+}
+
+#[tokio::test]
+async fn memory_startup_wiring_default_phase2_agent_remains_lightweight() {
+    let backend = backend();
+    let dir = TempDir::new().unwrap();
+    let memory_root = dir.path().join("memories");
+    let pipeline = build_memory_startup_pipeline(
+        backend,
+        "workspace-a",
+        memory_root.clone(),
+        Arc::new(ScriptedCompletion::new(vec![])),
+        Arc::new(FixedRolloutPath(dir.path().join("missing.jsonl"))),
+        MemoryConsumerModels {
+            extraction: "extraction-model".to_owned(),
+            consolidation: "consolidation-model".to_owned(),
+            version: MemoryVersion::V1,
+        },
+        MemoryStartupParams {
+            ephemeral: false,
+            memory_tool_enabled: true,
+            non_root_agent: false,
+            prune_max_unused_days: 30,
+            prune_limit: 200,
+        },
+        MemoryStartupConsumerLimits::default(),
+        /*rate_limit_source*/ None,
+        25,
+        /*phase2_agent*/ None,
+    );
+
+    let outcome = pipeline.run_once().await.unwrap();
+
+    assert_eq!(
+        outcome,
+        MemoryStartupOutcome::Completed {
+            pruned: 0,
+            stage1: Stage1RunSummary::default(),
+            stage2: Phase2RunOutcome::Succeeded,
+        },
+        "unexpected outcome: {outcome:?}"
+    );
+    assert!(memory_root.join("MEMORY.md").exists());
+    assert!(memory_root.join("memory_summary.md").exists());
 }
 
 #[tokio::test]
@@ -676,6 +1172,7 @@ async fn memory_startup_wiring_gate_open_runs_real_collaborators() {
         MemoryStartupConsumerLimits::default(),
         /*rate_limit_source*/ None,
         25,
+        /*phase2_agent*/ None,
     );
 
     let outcome = pipeline.run_once().await.unwrap();

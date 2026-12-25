@@ -224,6 +224,20 @@ struct FakeAgent {
     lose_heartbeat: bool,
 }
 
+struct InternalThreadSpawnFailureAgent;
+
+#[async_trait]
+impl Phase2AgentRunner for InternalThreadSpawnFailureAgent {
+    async fn run(
+        &self,
+        _inputs: &[Stage1OutputRecord],
+        heartbeat: Arc<dyn Phase2Heartbeat>,
+    ) -> Result<Phase2AgentStatus> {
+        assert!(heartbeat.beat().await?);
+        Err(anyhow!("internal thread spawn failed"))
+    }
+}
+
 impl FakeAgent {
     fn completed() -> Self {
         Self::build(Phase2AgentStatus::Completed)
@@ -481,7 +495,11 @@ async fn phase2_worker_no_changes_with_valid_artifacts_succeeds_without_agent() 
     );
 }
 
-async fn run_failure_case(workspace: Arc<FakeWorkspace>, agent: Arc<FakeAgent>, expected: &str) {
+async fn run_failure_case(
+    workspace: Arc<FakeWorkspace>,
+    agent: Arc<dyn Phase2AgentRunner>,
+    expected: &str,
+) {
     let backend = backend();
     let jobs = KogwistarMemoryJobs::new(backend.clone(), "workspace-a");
     jobs.enqueue_global_consolidation(0).await.unwrap();
@@ -529,6 +547,12 @@ async fn phase2_worker_failure_stages_mark_job_with_vendor_labels() {
     run_failure_case(
         Arc::new(FakeWorkspace::changed()),
         Arc::new(FakeAgent::failing_spawn()),
+        "failed_spawn_agent",
+    )
+    .await;
+    run_failure_case(
+        Arc::new(FakeWorkspace::changed()),
+        Arc::new(InternalThreadSpawnFailureAgent),
         "failed_spawn_agent",
     )
     .await;

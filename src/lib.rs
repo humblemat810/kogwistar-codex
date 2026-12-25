@@ -15,6 +15,7 @@ mod guardian_feedback;
 mod history_mcp;
 mod history_memory;
 mod history_projection;
+mod history_summary;
 mod llm_wiki_client;
 mod log_store;
 mod memory_completion;
@@ -56,6 +57,7 @@ pub use history_memory::{
     HistoryEdge, HistoryEmbedder, HistoryEvidence, HistoryMemoryError, HistorySearchResult,
     KogwistarHistoryMemory, LexicalEmbedder, OpenAiCompatibleEmbedder,
 };
+pub use history_summary::history_summary;
 pub use llm_wiki_client::{LlmWikiMemoryClient, LlmWikiMemoryError};
 pub use log_store::{
     KogwistarLogMaintenance, KogwistarLogStore, KogwistarMaintenanceHandle, LegacyFeedbackLogSource,
@@ -63,7 +65,12 @@ pub use log_store::{
 pub use memory_completion::{
     MemoryCompletionClient, MemoryCompletionRequest, UnavailableMemoryCompletion,
 };
-pub use memory_consolidation_agent::ConsolidationAgentRunner;
+pub use memory_consolidation_agent::{
+    ConsolidationAgentRunner, ConsolidationThreadPrompt, InternalConsolidationAgentRunner,
+    InternalConsolidationThreadRuntime, InternalThreadCleanupContract,
+    InternalThreadSourceContract, InternalThreadSpawnRequest, InternalThreadSpawnResult,
+    ThreadManagerInternalConsolidationThreadRuntime, build_internal_consolidation_config,
+};
 pub use memory_git_workspace::{GitMemoryWorkspace, GitRunner, SystemGitRunner};
 pub use memory_jobs::{
     KogwistarMemoryJobs, Phase2JobRecord, Stage1JobRecord, Stage1OutputRecord, Stage1StartupClaim,

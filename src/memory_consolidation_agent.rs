@@ -14,11 +14,22 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use codex_core::{
+    CodexThread, NewThread, StartIfIdleSubmission, StartThreadOptions, ThreadManager,
+};
+use codex_core_api::Config;
+use codex_protocol::ThreadId;
+use codex_protocol::protocol::{InternalSessionSource, SessionSource, ThreadSource};
+use codex_protocol::turn_input::{TurnInputRequest, TurnStartOptions};
+use codex_protocol::user_input::UserInput;
 
-use crate::memory_completion::{MemoryCompletionClient, MemoryCompletionRequest};
+use crate::memory_completion::{
+    MemoryCompletionClient, MemoryCompletionRequest, UnavailableMemoryCompletion,
+};
 use crate::memory_jobs::Stage1OutputRecord;
 use crate::memory_phase2_worker::{Phase2AgentRunner, Phase2AgentStatus, Phase2Heartbeat};
 
@@ -27,6 +38,227 @@ selected stage-1 rollout summaries and raw memories. Respond with the consolidat
 memory text only; do not include analysis preamble.";
 
 const EMPTY_MEMORY_BODY: &str = "No raw memories yet.";
+
+/// Prompt contract for the vendor-faithful internal consolidation thread seam.
+/// The implementation receives the memory root and renders the vendor prompt
+/// with its own pinned template, avoiding a private vendor helper dependency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationThreadPrompt {
+    pub memory_root: PathBuf,
+}
+
+/// Input for spawning one internal Codex consolidation thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InternalThreadSpawnRequest {
+    pub prompt: ConsolidationThreadPrompt,
+}
+
+/// Result returned after the internal thread has been spawned and its initial
+/// user input has been accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InternalThreadSpawnResult {
+    pub thread_id: ThreadId,
+}
+
+/// Seam for the vendor-faithful binary path that spawns a real internal Codex
+/// consolidation thread. Implementations own thread shutdown and removal.
+#[async_trait]
+pub trait InternalConsolidationThreadRuntime: Send + Sync {
+    async fn spawn(&self, request: InternalThreadSpawnRequest)
+    -> Result<InternalThreadSpawnResult>;
+
+    /// Wait until the spawned internal thread has reached its terminal lifecycle state.
+    async fn wait_until_terminated(&self, thread_id: ThreadId) -> Result<()>;
+}
+
+/// Contract describing the lifecycle mirrored from the pinned vendor helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InternalThreadCleanupContract {
+    pub awaits_thread_termination: bool,
+    pub shuts_down_before_remove: bool,
+    pub shutdown_timeout_secs: u64,
+}
+
+/// Contract describing the source fields required for a memory-consolidation thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InternalThreadSourceContract;
+
+impl InternalThreadSourceContract {
+    pub fn matches(
+        &self,
+        session_source: SessionSource,
+        thread_source: ThreadSource,
+        turn_trigger: &str,
+    ) -> bool {
+        matches!(
+            session_source,
+            SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
+        ) && matches!(thread_source, ThreadSource::MemoryConsolidation)
+            && turn_trigger == "memory_consolidation"
+    }
+}
+
+/// Vendor-faithful `ThreadManager` implementation for internal Codex consolidation.
+pub struct ThreadManagerInternalConsolidationThreadRuntime {
+    thread_manager: Arc<ThreadManager>,
+    config: Config,
+    consolidation_prompt_root: PathBuf,
+}
+
+impl ThreadManagerInternalConsolidationThreadRuntime {
+    pub const SOURCE_CONTRACT: InternalThreadSourceContract = InternalThreadSourceContract;
+    pub const CLEANUP_CONTRACT: InternalThreadCleanupContract = InternalThreadCleanupContract {
+        awaits_thread_termination: true,
+        shuts_down_before_remove: true,
+        shutdown_timeout_secs: 10,
+    };
+
+    pub fn new(thread_manager: Arc<ThreadManager>, config: Config, memory_root: &Path) -> Self {
+        let memory_root = memory_root.to_path_buf();
+        Self {
+            thread_manager,
+            config,
+            consolidation_prompt_root: memory_root,
+        }
+    }
+
+    pub fn consolidation_prompt(memory_root: &Path) -> String {
+        codex_memories_write::build_consolidation_prompt(memory_root)
+    }
+
+    pub async fn spawn_and_wait(
+        &self,
+        request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        let result = self.spawn(request).await?;
+        self.wait_until_terminated(result.thread_id).await?;
+        Ok(result)
+    }
+
+    pub async fn shutdown(&self, thread_id: ThreadId, thread: &Arc<CodexThread>) -> Result<()> {
+        tokio::time::timeout(
+            Duration::from_secs(Self::CLEANUP_CONTRACT.shutdown_timeout_secs),
+            thread.shutdown_and_wait(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("memory consolidation agent {thread_id} shutdown timed out"))?
+        .context("shut down memory consolidation agent")?;
+        self.thread_manager.remove_thread(&thread_id).await;
+        Ok(())
+    }
+
+    pub async fn wait_until_terminated(&self, thread_id: ThreadId) -> Result<()> {
+        let thread = self
+            .thread_manager
+            .get_thread_with_extension::<()>(thread_id, |_| true)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("memory consolidation agent {thread_id} is not registered")
+            })?;
+        thread.wait_until_terminated().await;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl InternalConsolidationThreadRuntime for ThreadManagerInternalConsolidationThreadRuntime {
+    async fn spawn(
+        &self,
+        request: InternalThreadSpawnRequest,
+    ) -> Result<InternalThreadSpawnResult> {
+        let memory_root = &request.prompt.memory_root;
+        if *memory_root != self.consolidation_prompt_root {
+            anyhow::bail!(
+                "internal consolidation workspace {} does not match runtime workspace {}",
+                memory_root.display(),
+                self.consolidation_prompt_root.display()
+            );
+        }
+        let config = self.config.clone();
+        let NewThread {
+            thread_id, thread, ..
+        } = self
+            .thread_manager
+            .start_thread(StartThreadOptions {
+                session_source: Some(SessionSource::Internal(
+                    InternalSessionSource::MemoryConsolidation,
+                )),
+                thread_source: Some(ThreadSource::MemoryConsolidation),
+                ..StartThreadOptions::new(config)
+            })
+            .await
+            .context("start internal memory consolidation thread")?;
+        let submit_result = thread
+            .start_turn_if_idle(
+                TurnInputRequest::user_input(vec![UserInput::Text {
+                    text: Self::consolidation_prompt(memory_root),
+                    text_elements: Vec::new(),
+                }])
+                .on_start(TurnStartOptions {
+                    turn_trigger: Some("memory_consolidation".to_owned()),
+                    ..TurnStartOptions::default()
+                }),
+            )
+            .await;
+        if let Err(err) = submit_result {
+            let _ = self.shutdown(thread_id, &thread).await;
+            return Err(err).context("submit internal memory consolidation input");
+        }
+        match submit_result {
+            Ok(StartIfIdleSubmission::Started { .. }) => {}
+            Ok(submission) => {
+                let _ = self.shutdown(thread_id, &thread).await;
+                anyhow::bail!("memory consolidation input was not started: {submission:?}");
+            }
+            Err(_) => unreachable!("submit error handled above"),
+        }
+        Ok(InternalThreadSpawnResult { thread_id })
+    }
+
+    async fn wait_until_terminated(&self, thread_id: ThreadId) -> Result<()> {
+        ThreadManagerInternalConsolidationThreadRuntime::wait_until_terminated(self, thread_id)
+            .await
+    }
+}
+
+/// Kogwistar-backed consolidation agent that delegates to an internal Codex
+/// thread instead of writing artifacts from a one-shot completion response.
+pub struct InternalConsolidationAgentRunner {
+    prompt: ConsolidationThreadPrompt,
+    runtime: Arc<dyn InternalConsolidationThreadRuntime>,
+}
+
+impl InternalConsolidationAgentRunner {
+    pub fn new(memory_root: PathBuf, runtime: Arc<dyn InternalConsolidationThreadRuntime>) -> Self {
+        Self {
+            prompt: ConsolidationThreadPrompt { memory_root },
+            runtime,
+        }
+    }
+}
+
+#[async_trait]
+impl Phase2AgentRunner for InternalConsolidationAgentRunner {
+    async fn run(
+        &self,
+        _inputs: &[Stage1OutputRecord],
+        heartbeat: Arc<dyn Phase2Heartbeat>,
+    ) -> Result<Phase2AgentStatus> {
+        if !heartbeat.beat().await? {
+            return Ok(Phase2AgentStatus::Errored);
+        }
+        let spawned = self
+            .runtime
+            .spawn(InternalThreadSpawnRequest {
+                prompt: self.prompt.clone(),
+            })
+            .await?;
+        self.runtime
+            .wait_until_terminated(spawned.thread_id)
+            .await?;
+        Ok(Phase2AgentStatus::Completed)
+    }
+}
 
 /// Kogwistar-backed lightweight consolidation agent: confirm ownership, run
 /// one completion call over the selected stage-1 outputs, and write the
@@ -37,6 +269,7 @@ pub struct ConsolidationAgentRunner {
     completion: Arc<dyn MemoryCompletionClient>,
     model: String,
     root: PathBuf,
+    internal_runtime: Option<Arc<dyn InternalConsolidationThreadRuntime>>,
 }
 
 impl ConsolidationAgentRunner {
@@ -45,6 +278,19 @@ impl ConsolidationAgentRunner {
             completion,
             model,
             root,
+            internal_runtime: None,
+        }
+    }
+
+    pub fn with_internal_thread_runtime(
+        root: PathBuf,
+        runtime: Arc<dyn InternalConsolidationThreadRuntime>,
+    ) -> Self {
+        Self {
+            completion: Arc::new(UnavailableMemoryCompletion),
+            model: String::new(),
+            root,
+            internal_runtime: Some(runtime),
         }
     }
 }
@@ -60,6 +306,16 @@ impl Phase2AgentRunner for ConsolidationAgentRunner {
         // work, so a lost lease never spends tokens or writes artifacts.
         if !heartbeat.beat().await? {
             return Ok(Phase2AgentStatus::Errored);
+        }
+        if let Some(runtime) = &self.internal_runtime {
+            runtime
+                .spawn(InternalThreadSpawnRequest {
+                    prompt: ConsolidationThreadPrompt {
+                        memory_root: self.root.clone(),
+                    },
+                })
+                .await?;
+            return Ok(Phase2AgentStatus::Completed);
         }
         if inputs.is_empty() {
             write_artifacts(&self.root, EMPTY_MEMORY_BODY)?;
@@ -120,4 +376,94 @@ fn write_artifacts(root: &Path, memory_body: &str) -> Result<()> {
     )
     .with_context(|| format!("write memory summary artifact {}", summary_path.display()))?;
     Ok(())
+}
+
+/// Builds the locked-down config for the internal consolidation thread,
+/// mirroring the vendor `get_config` in `memories/write`.
+///
+/// The returned config is ephemeral, scoped to `memory_root`, disables
+/// recursive memory generation/use, strips MCP servers, disables interactive
+/// approval, and restricts the network sandbox. Features that are not needed
+/// for consolidation (`Collab`, `MemoryTool`, `Apps`, `Plugins`,
+/// `SkillMcpDependencyInstall`) are disabled.
+pub fn build_internal_consolidation_config(
+    config: &Config,
+    memory_root: &Path,
+    consolidation_model: &str,
+    service_tier: &str,
+) -> Result<Config> {
+    use codex_core_api::AbsolutePathBuf;
+    use codex_core_api::Constrained;
+    use codex_protocol::openai_models::ReasoningEffort;
+    use codex_protocol::permissions::NetworkSandboxPolicy;
+    use codex_protocol::protocol::AskForApproval;
+
+    let mut internal = config.clone();
+
+    let abs_memory_root = AbsolutePathBuf::from_absolute_path(memory_root)
+        .with_context(|| format!("resolve memory root {}", memory_root.display()))?;
+    internal.cwd = abs_memory_root.clone();
+    internal.workspace_roots = vec![abs_memory_root.clone()];
+    internal.workspace_roots_explicit = true;
+
+    internal.ephemeral = true;
+    internal.memories.generate_memories = false;
+    internal.memories.use_memories = false;
+    internal.notify = None;
+    internal.include_apps_instructions = false;
+    internal.mcp_servers = Constrained::allow_only(std::collections::HashMap::new());
+    internal.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);
+
+    // Preserve parent permission profile semantics:
+    // Managed -> workspace-write + restricted network on memory_root.
+    // Disabled/External -> preserve as-is.
+    let parent_profile = internal.permissions.permission_profile().clone();
+    let new_profile = if matches!(
+        parent_profile,
+        codex_protocol::models::PermissionProfile::Managed { .. }
+    ) {
+        codex_protocol::models::PermissionProfile::workspace_write_with(
+            std::slice::from_ref(&abs_memory_root),
+            NetworkSandboxPolicy::Restricted,
+            true,
+            true,
+        )
+    } else {
+        parent_profile
+    };
+    internal
+        .permissions
+        .set_permission_profile(new_profile)
+        .context("apply internal consolidation permission profile")?;
+    internal
+        .permissions
+        .set_workspace_roots(vec![abs_memory_root]);
+
+    // Disable features not needed for consolidation.
+    internal
+        .features
+        .disable(codex_core_api::Feature::Collab)
+        .context("disable collaboration for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::MemoryTool)
+        .context("disable memory tool for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::Apps)
+        .context("disable apps for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::Plugins)
+        .context("disable plugins for internal consolidation")?;
+    internal
+        .features
+        .disable(codex_core_api::Feature::SkillMcpDependencyInstall)
+        .context("disable skill MCP dependency installation")?;
+
+    internal.model = Some(consolidation_model.to_owned());
+    internal.service_tier = Some(service_tier.to_owned());
+    internal.model_reasoning_effort = Some(ReasoningEffort::Medium);
+
+    Ok(internal)
 }
