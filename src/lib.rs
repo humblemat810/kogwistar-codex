@@ -6,6 +6,7 @@
 mod agent_graph_store;
 mod attachment_store;
 mod document_parser;
+mod e2e_event;
 mod fork_preparation;
 mod goal_store;
 mod governed_document_flow;
@@ -47,6 +48,7 @@ pub use document_parser::{
     DocumentIngestReport, DocumentParserError, HydratedTextPointer, KogwistarDocumentParser,
     PageIndexProviderConfig, ParsedDocument, SemanticNode,
 };
+pub use e2e_event::emit_e2e_event;
 pub use goal_store::KogwistarGoalStore;
 pub use governed_document_flow::GovernedDocumentFlow;
 pub use governed_tool_registry::GovernedToolRegistry;
